@@ -210,14 +210,22 @@ def header_key(header: str) -> str:
 DEFAULT_COLUMN_HEADERS: dict[str, tuple[str, ...]] = {
     "kisi_adi": (
         "ad", "isim", "adı", "soyad", "soyadı", "ad soyad", "adı soyadı", "ad_soyad", "adsoyad",
+        "soyadı adı", "isim soyisim", "personel adı soyadı", "personel adı", "sigortalı adı soyadı", "sigortalının adı soyadı", "çalışan adı soyadı", "baba adı", "anne adı",
         "full name", "name", "first name", "last name", "surname",
     ),
-    "telefon": ("telefon", "tel", "cep", "gsm", "phone", "mobile"),
-    "eposta": ("e-posta", "eposta", "email", "e-mail", "mail"),
-    "tc_kimlik": ("tc", "tc kimlik", "tckn", "kimlik no"),
-    "iban": ("iban",),
-    "adres": ("adres", "address"),
+    "telefon": (
+        "telefon", "tel", "cep", "gsm", "phone", "mobile", "telefon no", "cep telefonu", "cep tel", "gsm no",
+        "ev telefonu",
+    ),
+    "eposta": ("e-posta", "eposta", "email", "e-mail", "mail", "e-posta adresi"),
+    "tc_kimlik": (
+        "tc", "tc kimlik", "tckn", "kimlik no", "tc kimlik no", "tc no", "kimlik numarası", "tc kimlik numarası",
+    ),
+    "iban": ("iban", "iban no"),
+    "adres": ("adres", "address", "adresi", "ikamet adresi", "ev adresi", "doğum yeri"),
     "dogum_tarihi": ("doğum tarihi", "dogum_tarihi", "birth date"),
+    "sgk": ("sgk no", "sigorta no", "sgk sicil no", "sigorta sicil no", "sgk numarası", "sigortalı sicil no", "ssk no"),
+    "sicil_no": ("sicil no", "personel sicil no", "sicil numarası", "personel no"),
 }
 
 

@@ -70,6 +70,14 @@ def _phone_ok(d: str) -> bool:
     return len(d) == 10 and d[0] == "5"
 
 
+# Ayraçlı yazılmış tarih ("01.02.2025", "2025-02-01"). Yan yana iki tarih (ör. "01.02.2025 (03.04.2025") karışık
+# yazımda 16 haneli bir rakam dizisine dönüşüp Luhn'dan rastlantıyla geçebiliyor ve kart sanılıyordu (CISO denemesi).
+_TARIH = re.compile(
+    r"(?<!\d)(?:0?[1-9]|[12]\d|3[01])[./-](?:0?[1-9]|1[0-2])[./-](?:19|20)\d{2}(?!\d)"
+    r"|(?<!\d)(?:19|20)\d{2}[./-](?:0?[1-9]|1[0-2])[./-](?:0?[1-9]|[12]\d|3[01])(?!\d)"
+)
+
+
 def find_mixed_email(text: str) -> list[tuple[int, int]]:
     """Ayraçlı yazılmış e-posta adresleri (düz "@" içerenleri asıl kalıp bulur)."""
     return [(m.start(), m.end()) for m in _MAIL.finditer(text)]
@@ -106,7 +114,7 @@ def find_mixed(
                 found.append(("tc_kimlik", m.start(), m.end(), conf))
             elif phone and _phone_ok(d):
                 found.append(("telefon", m.start(), m.end(), conf))
-            elif card and 13 <= len(d) <= 19 and luhn_valid(d):
+            elif card and 13 <= len(d) <= 19 and luhn_valid(d) and not _TARIH.search(raw):
                 found.append(("kredi_karti", m.start(), m.end(), conf))
             elif vkn and len(d) == 10 and vkn_valid(d) and _label_is(text, m.start(), "vkn"):
                 found.append(("vkn", m.start(), m.end(), conf))

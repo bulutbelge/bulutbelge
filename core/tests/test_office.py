@@ -116,7 +116,9 @@ def test_xlsx_split_cells_tc_masked(tmp_path):
     wb.save(src)
     rules = Rules.from_dict(None)
     scan = office.scan(src, office.EXCEL, rules)
-    assert sorted(f.finding.type for f in scan.findings) == ["tc_kimlik"] * 4
+    # "Ad" sütunundaki adlar sütun sözlüğüyle taramada da bulgu olur (önceden yalnızca kaydederken değişiyordu).
+    assert sorted(f.finding.type for f in scan.findings) == ["kisi_adi"] * 2 + ["tc_kimlik"] * 4
+    assert {f.finding.source for f in scan.findings if f.finding.type == "kisi_adi"} == {"sütun"}
     target, _n, _w = office.mask(src, tmp_path / "out.xlsx", office.EXCEL, rules)
     ws2 = openpyxl.load_workbook(target).active
     assert [c.value for c in ws2[2][1:]] != [tc[:3], tc[3:6], tc[6:9], tc[9:]]

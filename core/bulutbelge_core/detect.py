@@ -17,8 +17,22 @@ from . import extra_types as xt
 from . import ids
 from .loose import find_mixed, find_mixed_email
 from .labels import label_before, label_kind
-from .names import find_name_candidates, find_person_names, find_url_names
+from .names import find_name_candidates, find_parent_names, find_person_names, find_url_names
 from .validators import digits_only, iban_valid, luhn_valid, tc_kimlik_valid, vkn_valid
+
+# Onaltılık kimlik: UUID ya da harf ve rakam karışık, en az 24 karakterlik onaltılık özet (MD5, SHA, nesne kimliği).
+# İçindeki rakam dizisi TC/VKN/kart kontrol hanesini rastlantıyla tutabiliyor ve kimlik bozuluyordu (CISO kayıt
+# kimlikleri, 28 Kasım). Bu aralığın tamamen içindeki sayısal bulgular atılır; ETTN (UUID'nin kendisi) etkilenmez.
+_HEX_KIMLIK = re.compile(
+    r"(?<![0-9A-Za-z])(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+    r"|(?=[0-9a-fA-F]*[a-fA-F])(?=[0-9a-fA-F]*[0-9])[0-9a-fA-F]{24,})(?![0-9A-Za-z])"
+)
+_SAYISAL_TURLER = frozenset(
+    {
+        "tc_kimlik", "vkn", "kredi_karti", "telefon", "imei", "sgk", "sicil_no", "musteri_no", "pasaport",
+        "ehliyet", "mersis", "ticaret_sicil", "iban", "tutar", "dogum_tarihi", "ip", "mac", "sase_no", "plaka",
+    }
+)
 
 HIGH = "yuksek"
 MEDIUM = "orta"
@@ -40,7 +54,13 @@ class Finding:
 # Ayraç olarak yalnızca boşluk ve tire: satır sonu üzerinden eşleşme olmasın.
 _TC = re.compile(r"(?<!\d)[1-9]\d{10}(?!\d)")
 _VKN = re.compile(r"(?<!\d)\d{10}(?!\d)")
+# Etiketli, gruplanmış VKN: "Vergi No: 123 456 7890" (28 Kasım personel belgeleri denemesi).
+_VKN_GRUPLU = re.compile(
+    r"(?i)(?:vergi\s*(?:kimlik\s*)?(?:no|numaras[ıi])|v\.?\s*k\.?\s*n\.?)\s*[:.]?[^\n\d]{0,30}?(\d{3}[ .]\d{3}[ .]\d{4})(?!\d)"
+)
 _IBAN = re.compile(r"\bTR(?:[ ]?\d){24}(?!\d)", re.IGNORECASE)
+# Etiketli banka hesap numarası: "Hesap: 12345678 9012", "Hesap No: 1234-567890".
+_HESAP_NO = re.compile(r"(?i)(?<!\w)hesap\s*(?:no\.?|numaras[ıi])?\s*[:.]\s*(\d[\d \-]{5,24}\d)(?!\d)")
 _CARD = re.compile(r"(?<![A-Za-z0-9])\d(?:[ -]?\d){12,18}(?![A-Za-z0-9])")
 _PHONE = re.compile(
     r"(?<![\d+])(?:(?:\+90|0090)[ -]?|0)?\(?5\d{2}\)?[ -]?\d{3}[ -]?\d{2}[ -]?\d{2}(?!\d)"
@@ -105,6 +125,7 @@ _PRIORITY = {
 _EXTRA = (
     ("gizli_anahtar", xt.find_secrets, HIGH),
     ("adres", xt.find_addresses, MEDIUM),
+    ("adres", xt.find_birth_places, HIGH),
     ("dogum_tarihi", xt.find_birth_dates, HIGH),
     ("plaka", xt.find_plates, HIGH),
     ("ip", xt.find_ips, MEDIUM),
@@ -161,6 +182,9 @@ def detect(
         for m in _VKN.finditer(text):
             if vkn_valid(m.group()):
                 candidates.append(Finding("vkn", m.start(), m.end(), m.group(), HIGH))
+        for m in _VKN_GRUPLU.finditer(text):
+            if vkn_valid(re.sub(r"\D", "", m.group(1))):
+                candidates.append(Finding("vkn", m.start(1), m.end(1), m.group(1), HIGH))
 
     if enabled("iban"):
         for m in _IBAN.finditer(text):
@@ -168,6 +192,10 @@ def detect(
                 candidates.append(Finding("iban", m.start(), m.end(), m.group(), HIGH))
             else:
                 uncertain.append(Finding("iban", m.start(), m.end(), m.group(), LOW, "kontrol hanesi tutmuyor"))
+
+    if enabled("banka_bilgisi"):
+        for m in _HESAP_NO.finditer(text):
+            candidates.append(Finding("banka_bilgisi", m.start(1), m.end(1), m.group(1), HIGH, "hesap no"))
 
     if enabled("kredi_karti"):
         for m in _CARD.finditer(text):
@@ -215,7 +243,11 @@ def detect(
     if enabled("kisi_adi"):
         for start, end, labeled in find_person_names(text):
             candidates.append(Finding("kisi_adi", start, end, text[start:end], HIGH if labeled else MEDIUM))
+        for start, end in find_parent_names(text):
+            candidates.append(Finding("kisi_adi", start, end, text[start:end], HIGH, "anne/baba adı"))
         for start, end, confidence, reason in [*find_name_candidates(text, hints, lead), *find_url_names(text, hints)]:
+            if rules.column_type(text[start:end]):
+                continue  # "AD SOYAD", "TC NO" gibi sütun başlığı ad değildir
             finding = Finding("kisi_adi", start, end, text[start:end], confidence, reason)
             # Orta güvenli (e-posta ipucu) maskelenir; düşük güvenli "emin olamadıklarımız"a gider.
             (candidates if confidence == MEDIUM else name_uncertain).append(finding)
@@ -253,8 +285,12 @@ def detect(
         pat = regex.compile(r"(?<!\w)" + regex.escape(term) + r"(?!\w)", regex.IGNORECASE)
         inst_spans.extend((m.start(), m.end()) for m in pat.finditer(text))
 
+    hex_spans = [m.span() for m in _HEX_KIMLIK.finditer(text)]
+
     def wanted(f: Finding) -> bool:
         if f.value.strip().casefold() in whitelist:
+            return False
+        if f.type in _SAYISAL_TURLER and any(s <= f.start and f.end <= e for s, e in hex_spans):
             return False
         if f.type in _INSTITUTION_TYPES and any(s <= f.start and f.end <= e for s, e in inst_spans):
             return False

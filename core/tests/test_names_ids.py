@@ -58,10 +58,15 @@ def test_ikinci_soyad_yalnizca_ayni_satirda_ve_ayni_yazimla(text, name):
 
 @pytest.mark.parametrize(
     "text",
-    ["Deniz Bank şubesi", "Fatih Sultan Mehmet Bulvarı", "Umut verici bir gelişme", "İşveren: Örnek Bilişim A.Ş.", "Ali Bey"],
+    ["Deniz Bank şubesi", "Fatih Sultan Mehmet Bulvarı", "Umut verici bir gelişme", "İşveren: Örnek Bilişim A.Ş."],
 )
 def test_not_person_names(text):
     assert not any(t == "kisi_adi" for t, _ in found(text))
+
+
+def test_hitap_soyad_sayilmaz_ama_ad_kisidir():
+    """"Bey" soyad değildir; ama hitapla anılan "Ali" kişidir (28 Kasım personel belgeleri denemesi)."""
+    assert [v for t, v in found("Ali Bey") if t == "kisi_adi"] == ["Ali"]
 
 
 def test_institution_numbers_need_label():

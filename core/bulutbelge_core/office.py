@@ -26,6 +26,7 @@ yazılmaz.
 
 from __future__ import annotations
 
+import bisect
 import io
 import os
 import re
@@ -37,10 +38,11 @@ from pathlib import Path
 from lxml import etree
 
 from .gecici import gecici_klasor
-from .detect import MEDIUM, Finding, detect
+from .detect import HIGH, MEDIUM, Finding, detect
+from .jsonmetin import anahtar, SOYAD_YAYMA, buyuk_harfli, soyad_kaynaklari, sozcuk_deseni
 from .image import IMAGE_EXTS
 from .loose import find_split_cells
-from .pdf import OcrUnavailable, PdfError, _normalize, count_types, ocr_refusal, unique_path
+from .pdf import OcrUnavailable, PdfError, _normalize, count_types, kalan_turler, ocr_refusal, unique_path
 from .names import initials, name_hints
 from . import tablo
 from .rules import BLACKOUT, BLUR, INITIALS, KEEP_LAST4, LABEL, PSEUDONYM, Rules, kacak_iletisi, kacak_kabul
@@ -302,11 +304,76 @@ def load(z: zipfile.ZipFile, fmt: OfficeFormat, rules: Rules) -> tuple[dict[str,
             findings.append(
                 OfficeFinding(f"o:{name}:{ui}:{f.start}:{f.end}", f, _replacement(f, rules), name, ui)
             )
+    if fmt is EXCEL and rules.column_rules:
+        findings.extend(_sutun_bulgulari(fmt, roots, findings, rules))
+    findings.extend(_yay(pending, findings, rules))
     if fmt is EXCEL:
         findings.extend(_split_cell_findings(fmt, roots, findings, rules))
     else:
         findings.extend(_split_table_findings(fmt, roots, findings, rules))
     return roots, findings, removed
+
+
+def _yay(pending: list[tuple[str, int, str]], findings: list[OfficeFinding], rules: Rules) -> list[OfficeFinding]:
+    """Değer yayma: bir birimde (paragraf, hücre) bulunan değerin, sözcük sınırına uyan öteki geçişleri de aynı
+    türden bulgu olur (kaynak "yayma"; PDF ve JSON'daki karşılıkları pdf._yay, textdoc._yay).
+
+    Değer bir hücrede etiketiyle bulunup başka hücrede ya da paragrafta bağlamsız geçince maskeli kopyada
+    kalıyor, kaçak denetimi de dosyayı haklı olarak reddediyordu (28 Kasım personel belgeleri denemesi).
+    Bütün birimler tek metinde birleştirilip her değer bir kez aranır; birim sınırını aşan eşleşme alınmaz.
+    """
+    kaynak: dict[tuple[str, ...], OfficeFinding] = {}
+    for f in findings:
+        v = f.finding.value
+        if len(_normalize(v)) < 3 or _normalize(v) in _normalize(f.replacement):
+            continue
+        k = anahtar(v)
+        if k and (k not in kaynak or len(v) > len(kaynak[k].finding.value)):
+            kaynak[k] = f
+    if not kaynak:
+        return []
+    baslar: list[int] = []
+    parcalar: list[str] = []
+    pos = 0
+    for _name, _ui, text in pending:
+        baslar.append(pos)
+        parcalar.append(text)
+        pos += len(text) + 1
+    hepsi = "\x00".join(parcalar)
+    dolu: dict[tuple[str, int], list[tuple[int, int]]] = {}
+    for f in findings:
+        dolu.setdefault((f.part, f.unit), []).append((f.finding.start, f.finding.end))
+    out: list[OfficeFinding] = []
+    for f0 in sorted(kaynak.values(), key=lambda f: len(f.finding.value), reverse=True):
+        desen = sozcuk_deseni(f0.finding.value)
+        if not desen:
+            continue
+        for m in re.finditer(desen, hepsi, re.IGNORECASE):
+            i = bisect.bisect_right(baslar, m.start()) - 1
+            name, ui, text = pending[i]
+            s, e = m.start() - baslar[i], m.end() - baslar[i]
+            if e > len(text):
+                continue
+            araliklar = dolu.setdefault((name, ui), [])
+            if any(a < e and s < b for a, b in araliklar):
+                continue
+            araliklar.append((s, e))
+            yeni = Finding(f0.finding.type, s, e, text[s:e], f0.finding.confidence, "yayma")
+            out.append(OfficeFinding(f"o:{name}:{ui}:{s}:{e}", yeni, _replacement(yeni, rules), name, ui))
+    for soyad, f0 in soyad_kaynaklari(findings):
+        for m in re.finditer(r"(?<!\w)" + re.escape(soyad) + r"(?!\w)", hepsi, re.IGNORECASE):
+            if not buyuk_harfli(m.group()):
+                continue
+            i = bisect.bisect_right(baslar, m.start()) - 1
+            name, ui, text = pending[i]
+            s, e = m.start() - baslar[i], m.end() - baslar[i]
+            araliklar = dolu.setdefault((name, ui), [])
+            if e > len(text) or any(a < e and s < b for a, b in araliklar):
+                continue
+            araliklar.append((s, e))
+            yeni = Finding("kisi_adi", s, e, text[s:e], f0.finding.confidence, SOYAD_YAYMA)
+            out.append(OfficeFinding(f"o:{name}:{ui}:{s}:{e}", yeni, _replacement(yeni, rules), name, ui))
+    return out
 
 
 SPLIT_NOTE = "hücreler arası bölünmüş değer"
@@ -379,6 +446,65 @@ def _split_cell_findings(
                         seen.add(fid)
                         f = Finding(kind, 0, len(text), text, MEDIUM, SPLIT_NOTE)
                         out.append(OfficeFinding(fid, f, _replacement(f, rules), part, ui))
+    return out
+
+
+def _baslik_satiri(cells: list[tuple[int, str]], rules: Rules) -> int | None:
+    """(satır, metin) hücrelerinden başlık satırı: ilk 15 dolu satır içinde sütun sözlüğüyle en çok eşleşen
+    satır; hiçbiri eşleşmezse ilk dolu satır (bkz. _apply_column_rules)."""
+    filled = sorted({row for row, text in cells if text.strip()})
+    if not filled:
+        return None
+    adaylar = filled[:15]
+    eslesen = {r: sum(1 for row, text in cells if row == r and rules.column_type(text)) for r in adaylar}
+    return max(adaylar, key=lambda r: (eslesen[r], -r)) if any(eslesen.values()) else filled[0]
+
+
+def _sutun_bulgulari(
+    fmt: OfficeFormat, roots: dict[str, etree._Element], existing: list[OfficeFinding], rules: Rules
+) -> list[OfficeFinding]:
+    """Başlığı sütun sözlüğüyle eşleşen sütunlardaki metin hücreleri tarama sırasında bulgu olur (kaynak "sütun").
+
+    Sütun kuralı yalnızca maskeleme anında hücreyi değiştiriyordu; değer bulgu listesine girmediği için aynı
+    adın açıklama sütunundaki geçişi (yayma) ve soyadı kalıyordu (28 Kasım personel belgeleri denemesi).
+    Sayı hücreleri (tarih seri numarası) burada alınmaz; onları maskeleme anındaki sütun kuralı değiştirir.
+    """
+    shared = roots.get("xl/sharedStrings.xml")
+    shared_texts = {i: unit_text(segs) for i, (_u, segs) in enumerate(units(fmt, shared))} if shared is not None else {}
+    dolu_birim = {(f.part, f.unit) for f in existing}
+    out: list[OfficeFinding] = []
+    for name, root in roots.items():
+        if not re.match(r"^xl/worksheets/sheet\d+\.xml$", name):
+            continue
+        sheet_units = units(fmt, root)
+        index = {u: i for i, (u, _s) in enumerate(sheet_units)}
+        hucreler: list[tuple[int, int, str, int, str]] = []  # (satır, sütun, parça, birim, metin)
+        for c in root.iter(S + "c"):
+            m = re.fullmatch(r"([A-Z]+)(\d+)", c.get("r") or "")
+            if not m:
+                continue
+            t, v = c.get("t"), c.find(S + "v")
+            if t == "s" and v is not None and (v.text or "").strip().isdigit() and int(v.text) in shared_texts:
+                hucre = ("xl/sharedStrings.xml", int(v.text), shared_texts[int(v.text)])
+            elif t == "inlineStr" and c.find(S + "is") is not None and c.find(S + "is") in index:
+                is_ = c.find(S + "is")
+                hucre = (name, index[is_], "".join(x.text or "" for x in is_.iter(S + "t")))
+            elif t == "str" and v is not None and v in index:
+                hucre = (name, index[v], v.text or "")
+            else:
+                continue  # sayı ve boş hücre
+            hucreler.append((int(m.group(2)), _col_index(m.group(1)), *hucre))
+        baslik = _baslik_satiri([(r, txt) for r, _c, _p, _u, txt in hucreler], rules)
+        if baslik is None:
+            continue
+        turler = {col: rules.column_type(txt) for r, col, _p, _u, txt in hucreler if r == baslik}
+        for r, col, part, ui, txt in hucreler:
+            tur = turler.get(col)
+            if r <= baslik or not tur or not txt.strip() or (part, ui) in dolu_birim:
+                continue
+            dolu_birim.add((part, ui))
+            f = Finding(tur, 0, len(txt), txt, HIGH, "sütun")
+            out.append(OfficeFinding(f"o:{part}:{ui}:0:{len(txt)}", f, _replacement(f, rules), part, ui))
     return out
 
 
@@ -722,6 +848,13 @@ def _scrub_props(name: str, data: bytes, rules: Rules, pairs: list[tuple[str, st
     """
     root = parse(data)
     found: list[str] = []
+    if name == "docProps/custom.xml":
+        # Özel özellikler tamamen kaldırılır: yalnızca değeri boşaltmak, türlü değerde (`vt:i4`, `vt:bool`,
+        # `vt:filetime`) dosyayı geçersiz bırakıyordu (Excel onarım ister, openpyxl açamaz; 28 Kasım personel
+        # belgeleri denemesi). Boş `Properties` kökü geçerlidir.
+        for el in list(root):
+            root.remove(el)
+        return _dump(root), found
     for el in root.iter():
         if not isinstance(el.tag, str):
             continue
@@ -729,8 +862,6 @@ def _scrub_props(name: str, data: bytes, rules: Rules, pairs: list[tuple[str, st
         if name == "docProps/core.xml" and local not in ("coreProperties", "created", "modified"):
             el.text = ""
         elif name == "docProps/app.xml" and local in _APP_PERSONAL:
-            el.text = ""
-        elif name == "docProps/custom.xml" and len(el) == 0 and local != "Properties":
             el.text = ""
     if name == "docProps/app.xml":
         for titles in root.iter("{*}TitlesOfParts"):
@@ -1024,7 +1155,10 @@ def _apply_column_rules(
         filled = [row for row, _col, _c, text in cells if text.strip()]
         if not filled:
             continue
-        header_row = min(filled)
+        # Başlık satırı: ilk 15 dolu satır içinde sütun sözlüğüyle en çok eşleşen satır (yoksa ilk dolu satır).
+        # Gerçek tablolarda ilk satır çoğu zaman "PERSONEL LİSTESİ" gibi bir başlıktır; sütun başlıkları
+        # birkaç satır aşağıdadır (28 Kasım personel belgeleri denemesi).
+        header_row = _baslik_satiri([(row, text) for row, _col, _c, text in cells], rules)
         kinds = {col: rules.column_type(text) for row, col, _c, text in cells if row == header_row}
         acts = {
             col: rules.column_action(text)
@@ -1033,7 +1167,7 @@ def _apply_column_rules(
         }
         for row, col, c, text in cells:
             act = acts.get(col)
-            if row != header_row and act in (tablo.ACTION_AGE, tablo.ACTION_DATE) and text.strip():
+            if row > header_row and act in (tablo.ACTION_AGE, tablo.ACTION_DATE) and text.strip():
                 numeric = False
                 if act == tablo.ACTION_AGE:
                     new = tablo.top_code_age(text, rules.age_limit)
@@ -1053,7 +1187,7 @@ def _apply_column_rules(
                     total += 1
                 continue
             kind = kinds.get(col)
-            if row == header_row or not kind:
+            if row <= header_row or not kind:
                 continue
             if c.find(S + "v") is None and c.find(S + "is") is None and c.find(S + "f") is None:
                 continue  # boş (yalnızca biçimli) hücre
@@ -1389,12 +1523,26 @@ def mask_bytes(
                 continue
             hidden_values += values
 
+        yeniden_adli: dict[str, bytes] = {}
+        if fmt is EXCEL:
+            yeniden_adli = _sayfa_adlarini_maskele(z, roots, hidden, pairs, rules, warnings)
+
         out = io.BytesIO()
         with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
             for info in z.infolist():
                 name = info.filename
                 if name in dropped:
                     continue  # makro, OLE/gömülü nesne, ActiveX, dış bağlantı parçaları atılır
+                if name in yeniden_adli and name not in roots and name not in hidden:
+                    data = yeniden_adli[name]
+                    if opts:
+                        data = _sanitize_excel_parts(name, data, z.read(name), opts)
+                        if data is None:
+                            continue
+                    new = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+                    new.compress_type = zipfile.ZIP_DEFLATED
+                    dst.writestr(new, data)
+                    continue
                 if _is_thumbnail(name):
                     continue  # önizleme görseli özgün sayfayı gösterir; atılır, ilişkisi aşağıda silinir
                 if name == "_rels/.rels":
@@ -1431,6 +1579,98 @@ def mask_bytes(
     if hidden_out is not None:
         hidden_out.extend(hidden_values)
     return out.getvalue(), warnings, included, findings
+
+
+_SAYFA_ADI_YASAK = re.compile(r"[\[\]:*?/\\]")
+
+
+def _sayfa_adlarini_maskele(
+    z: zipfile.ZipFile,
+    roots: dict[str, etree._Element],
+    hidden: dict[str, bytes],
+    pairs: list[tuple[str, str]],
+    rules: Rules,
+    warnings: list[str],
+) -> dict[str, bytes]:
+    """Kişisel veri içeren Excel sayfa adlarını "Sayfa N" yapar ve adı her başvuru yerinde değiştirir.
+
+    Bordro gibi kitaplarda her çalışana adıyla bir sayfa açılır; ad `workbook.xml` içinde kalıyor, kaçak
+    denetimi de dosyayı haklı olarak reddediyordu (28 Kasım personel belgeleri denemesi). Yer tutucu sayfa adı
+    olamaz ("[" yasak) ve benzersiz olmalıdır. Başvurular: formüller, tanımlı adlar, koşullu biçim ve doğrulama
+    formülleri, grafik serileri (`'Eski Ad'!A1`, `EskiAd!A1`) ve pivot kaynağı (`sheet="Eski Ad"`). Değişen ve
+    `roots`/`hidden` dışında kalan parçaların yeni baytı döner; `roots` ve `hidden` yerinde güncellenir.
+    """
+    if "xl/workbook.xml" not in z.namelist():
+        return {}
+    wb = parse(z.read("xl/workbook.xml"))
+    sayfalar = [el for el in wb.iter(S + "sheet")]
+    adlar = [el.get("name") or "" for el in sayfalar]
+    degerler = [old for old, _repl in pairs if len(_normalize(old)) >= 3]
+    harita: dict[str, str] = {}
+    kullanilan = {a.casefold() for a in adlar}
+    for i, ad in enumerate(adlar, 1):
+        kisisel = any(re.search(sozcuk_deseni(v) or "(?!)", ad, re.IGNORECASE) for v in degerler)
+        if not kisisel and len(ad) >= 3:
+            kisisel = any(f.type != "tutar" for f in detect(ad, rules))
+        if not kisisel:
+            continue
+        n = i
+        while f"sayfa {n}" in kullanilan:
+            n += 1
+        harita[ad] = f"Sayfa {n}"
+        kullanilan.add(f"sayfa {n}")
+    if not harita:
+        return {}
+    desenler = []
+    for eski, yeni in sorted(harita.items(), key=lambda p: -len(p[0])):
+        tirnakli = re.escape("'" + eski.replace("'", "''") + "'!")
+        desenler.append((re.compile(tirnakli, re.IGNORECASE), f"'{yeni}'!"))
+        if re.fullmatch(r"[^\W\d][\w.]*", eski):
+            desenler.append((re.compile(r"(?<![\w.'])" + re.escape(eski) + "!", re.IGNORECASE), f"'{yeni}'!"))
+
+    def metinleri_degistir(root: etree._Element) -> bool:
+        degisti = False
+        for el in root.iter():
+            if not isinstance(el.tag, str):
+                continue
+            if el.text and "!" in el.text:
+                t = el.text
+                for rx, yeni in desenler:
+                    t = rx.sub(yeni, t)
+                if t != el.text:
+                    el.text = t
+                    degisti = True
+            for key in ("sheet",):  # pivot kaynağı: <worksheetSource sheet="...">
+                if el.get(key) in harita:
+                    el.set(key, harita[el.get(key)])
+                    degisti = True
+        return degisti
+
+    for el, ad in zip(sayfalar, adlar):
+        if ad in harita:
+            el.set("name", harita[ad])
+    metinleri_degistir(wb)
+    out = {"xl/workbook.xml": _dump(wb)}
+    for name, root in roots.items():
+        metinleri_degistir(root)
+    for name in list(hidden):
+        if name.endswith(".xml") and name not in _PROPS_PARTS:
+            root = parse(hidden[name])
+            if metinleri_degistir(root):
+                hidden[name] = _dump(root)
+    for name in z.namelist():
+        if name in out or name in roots or name in hidden or not name.endswith(".xml"):
+            continue
+        if not name.startswith(("xl/worksheets/", "xl/charts/", "xl/pivotCache/", "xl/pivotTables/", "xl/tables/")):
+            continue
+        root = parse(z.read(name))
+        if metinleri_degistir(root):
+            out[name] = _dump(root)
+    warnings.append(
+        f"Kişisel veri içeren {len(harita)} sayfa adı \"Sayfa N\" olarak değiştirildi; formül ve grafik başvuruları "
+        "yeni ada göre güncellendi."
+    )
+    return out
 
 
 def mask(
@@ -1497,6 +1737,10 @@ def all_text(data: bytes) -> str:
                 parts.append(z.read(name).decode("utf-8", "replace"))
                 continue
             for el in root.iter():
+                if name == "docProps/core.xml" and isinstance(el.tag, str) and etree.QName(el).localname in ("created", "modified"):
+                    # Korunan makine zaman damgası; "2024/11" gibi bir değerin rakamları burada rastlantıyla
+                    # bulunup dosyayı reddettiriyordu (28 Kasım personel belgeleri denemesi).
+                    continue
                 if isinstance(el.tag, str) and el.text:
                     parts.append(el.text)
                 parts.extend(el.attrib.values())
@@ -1509,13 +1753,14 @@ def verify(
 ) -> None:
     """Kaçak denetimi: maskelenen her değer (gizli yerlerde maskelenenler, `hidden`, dahil) çıktının hiçbir XML
     parçasında (grafik ve pivot önbelleği, belge özellikleri, yazar listeleri dahil) okunmamalı."""
-    text = _normalize(all_text(data))
+    text = all_text(data)
     included_ids = {f.id for f in included}
     kept = {_normalize(f.finding.value) for f in findings if f.id not in included_ids}
     must_be_gone: dict[str, str] = {}
     for f in included:
         v = _normalize(f.finding.value)
-        if v not in _normalize(f.replacement) and f.finding.source != SPLIT_NOTE:  # kısa parçalar rastlantıyla geçer
+        # Kısa parçalar ve tek sözcüklük soyad yayması rastlantıyla geçer (bkz. jsonmetin.SOYAD_YAYMA).
+        if v not in _normalize(f.replacement) and f.finding.source not in (SPLIT_NOTE, SOYAD_YAYMA):
             must_be_gone.setdefault(v, f.finding.type)
     for v in hidden or []:
         if len(v.strip()) >= 3:
@@ -1525,7 +1770,7 @@ def verify(
     kalan = aktif_icerik_kaldi(data)
     if kalan:
         raise PdfError(f"Aktif içerik kaldı ({', '.join(kalan[:3])}). Dosya yazılmadı.")
-    leaked = [tur for v, tur in must_be_gone.items() if v and v in text]
+    leaked = kalan_turler(must_be_gone, text)
     if leaked and not kacak_kabul(leaked):
         raise PdfError(kacak_iletisi(leaked, "belgenin başka bir yerinde (gizli alan, bağlantı, formül, özellik)"))
 

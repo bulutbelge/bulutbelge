@@ -201,13 +201,31 @@ def address_level(value: str, level: str) -> str | None:
 _MONTHS = "ocak şubat mart nisan mayıs haziran temmuz ağustos eylül ekim kasım aralık".split()
 _DATE = (
     r"(?:(?:0?[1-9]|[12]\d|3[01])[ \t]*[./-][ \t]*(?:0?[1-9]|1[0-2])[ \t]*[./-][ \t]*(?:19|20)\d{2}"
-    r"|(?:0?[1-9]|[12]\d|3[01])\s+(?:" + "|".join(_MONTHS) + r")\s+(?:19|20)\d{2})"
+    r"|(?:0?[1-9]|[12]\d|3[01])\s+(?:" + "|".join(_MONTHS) + r")\s+(?:19|20)\d{2}"
+    r"|(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?!\d))"  # ISO (form çıktıları)
 )
 # Tarih, "doğum" bağlamından sonra (aynı satırda veya form/tablodaki alt satırda) en fazla 40 karakter içinde gelmeli.
 _BIRTH = re.compile(
     r"(?i)(?:doğum\s*tarihi|doğum\s*t\.|d\.\s*tarihi|d\.\s*t\.|doğum|dogum\s*tarihi|dogum|date\s+of\s+birth|birth\s*date)"
     r"(?:[^\n\d]|\n(?!\n)){0,40}?(" + _DATE + r")"
 )
+
+
+# Doğum yeri: "Doğum Yeri: Ankara", "DOĞUM YERİ / TARİHİ : KONYA / 01.01.1990". Yer adı adres türünde maskelenir.
+_BIRTH_PLACE = re.compile(
+    r"(?i)(?<!\w)(?:doğum|dogum|d\.)\s*yer[iİı]?(?:\s*(?:/|ve)\s*tarih[iİı]?)?(?!\w)(?:\s*[:\-]\s*|[ \t]*)"
+    r"(?-i:([A-ZÇĞİÖŞÜ][a-zçğıöşü]+|[A-ZÇĞİÖŞÜ]{2,})(?:[ \t]*[-/][ \t]*(?!(?:\d))([A-ZÇĞİÖŞÜ][a-zçğıöşü]+|[A-ZÇĞİÖŞÜ]{2,}))?)"
+)
+
+
+_BIRTH_PLACE_NOT = {"doğum", "dogum", "tarihi", "tarih", "yeri", "yer", "il", "ilçe", "ilce", "no", "cilt", "sıra"}
+
+
+def find_birth_places(text: str) -> Iterator[tuple[int, int]]:
+    for m in _BIRTH_PLACE.finditer(text):
+        if m.group(1).casefold() in _BIRTH_PLACE_NOT:
+            continue  # alt satırdaki başka etiket ("Doğum Yeri / Doğum Tarihi" alt alta)
+        yield m.start(1), m.end(2) if m.group(2) and m.group(2).casefold() not in _BIRTH_PLACE_NOT else m.end(1)
 
 
 def find_birth_dates(text: str) -> Iterator[tuple[int, int]]:

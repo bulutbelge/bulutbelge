@@ -142,6 +142,11 @@ _FIELD_WORDS = {
     CV Özgeçmiş Resume Dilekçe Sözleşme Fatura
     """.split()
 }
+def _alan_sozcugu(w: str) -> bool:
+    """Form alanı adı mı ("Telefon", "GOREVI" = "Görevi"); Türkçe karakter ve harf büyüklüğü katlanarak."""
+    return w.casefold() in _FIELD_WORDS or fold(w) in _FIELD_FOLD
+
+
 # Kişi adı taşıyan yer adları ("Fatih Sultan Mehmet Bulvarı", "Atatürk Lisesi").
 _PLACE_WORDS = {
     w.casefold()
@@ -170,17 +175,51 @@ _WORD = r"[A-ZÇĞİÖŞÜ][a-zçğıöşü]+|[A-ZÇĞİÖŞÜ]{2,}"
 # Güçlü etiketler: ardından gelen her ad-soyad kişidir. Zayıf etiketlerden ("Müşteri", "Kiracı")
 # sonra ise en az bir sözcük bilinen bir ad olmalı ("Müşteri Başvuru Formu" kişi değildir).
 _STRONG = re.compile(
-    r"(?i)(?:ad[ıi]?\s*(?:ve\s*)?soyad[ıi]?|ad\s*-\s*soyad|isim(?:\s*soyisim)?|sayın|sn\.|name|full\s+name)"
+    r"(?i)(?:ad[ıi]?\s*(?:ve\s*|[,/]\s*)?soyad[ıi]?|soyad[ıi]?\s*(?:ve\s*|[,/]\s*)?ad[ıi]?|ad\s*-\s*soyad|"
+    r"isim(?:\s*soyisim)?|sayın|sn\.|name|full\s+name)"
 )
 # Etiketten sonraki ayırıcı `\s*(?:[:\-][ \t]*)?`: eski `\s*[:\-]?[ \t]*` ile aynı dil, ama boşluk dizisi
 # iki niceleyiciye bölünebildiği için ad gelmeyince ikinci dereceden geri izliyordu (güvenlik taraması F6/F22).
 _LABEL = re.compile(
-    r"(?i)(?<!\w)(ad[ıi]?\s*(?:ve\s*)?soyad[ıi]?|ad\s*-\s*soyad|isim(?:\s*soyisim)?|sayın|sn\.|"
+    r"(?i)(?<!\w)(ad[ıi]?\s*(?:ve\s*|[,/]\s*)?soyad[ıi]?|soyad[ıi]?\s*(?:ve\s*|[,/]\s*)?ad[ıi]?|ad\s*-\s*soyad|"
+    r"isim(?:\s*soyisim)?|sayın|sn\.|"
     r"kiracı|kiraya\s+veren|işçi|çalışan|personel|müşteri|hasta|öğrenci|veli|vekil|katılımcı|başvuran|"
     r"hazırlayan|düzenleyen|teslim\s+alan|teslim\s+eden|yetkili|alıcı|gönderen|sigortalı|borçlu|kefil|"
-    r"tanık|davacı|davalı|name|full\s+name)\s*(?:[:\-][ \t]*)?"
+    r"tanık|davacı|davalı|name|full\s+name)\s*(?:[:\-]\s*)?(?:,[ \t]*)?"
     r"(?-i:((?:" + _WORD + r")(?:[ \t]+(?:" + _WORD + r")){1,3}))"
 )
+# "AD, SOYAD : Kaya, Zeynep": güçlü etiketten sonra "Soyad, Ad" (tam iki sözcük, satır ya da alan sonu).
+_SOYAD_VIRGUL_AD = re.compile(
+    r"(?i)(?<!\w)(?:" + _STRONG.pattern.removeprefix("(?i)") + r")\s*(?:[:\-]\s*)?"
+    r"(?-i:((?:" + _WORD + r"),[ \t]*(?:" + _WORD + r")))(?=[ \t]*(?:$|\n|[,;|]))",
+    re.MULTILINE,
+)
+# Anne ve baba adı (nüfus kaydı, personel formu): soyadsız tek ad da kişidir. "Anne Adı: Ayşe",
+# "ANNE / BABA ADI : AYŞE / ALİ" (28 Kasım personel belgeleri denemesi).
+_PARENT = re.compile(
+    r"(?i)(?<!\w)(?:anne\s*(?:ad[ıi]\s*)?[/\-]\s*baba|baba\s*(?:ad[ıi]\s*)?[/\-]\s*anne|anne|baba)\s*ad[ıi]?(?!\w)"
+    r"(?:\s*[:\-]\s*|[ \t]*)"
+    r"(?-i:((?:" + _WORD + r")(?:[ \t]*[/\-][ \t]*(?:" + _WORD + r"))?))"
+)
+# Formda ayrı alanlar: satır başında (isteğe bağlı sıra numarasıyla) "Adı", "Soyadı", "İsmi", "Kızlık Soyadı"
+# ve ardından tek sözcük. Satır başı koşulu "Ürün Adı", "Firma Adı" gibi alanları dışarıda bırakır.
+_TEK_ALAN = re.compile(
+    r"(?im)^[ \t]*(?:\d{1,2}[.)]?[ \t]+)?(?:(?:kızlık|kizlik|önceki|onceki)[ \t]+)?"
+    r"(?:ad[ıi]|soyad[ıi]|[iİ]sm[iı]|soy[iı]sm[iı])(?!\w)[ \t]*(?:[:\-][ \t]*)?"
+    r"(?-i:(" + _WORD + r"))(?!\w)"
+)
+# Hitapla anılan kişi: "Ahmet Bey ile görüşüldü", "Ayşe Hanım'a iletildi". Hitaptan önceki 1-2 büyük harfli
+# sözcük addır; hitap kalır (28 Kasım personel belgeleri: iş takip çizelgesinde 43 kaçak).
+_HITAP = re.compile(
+    r"(?<![\w'’])((?:" + _WORD + r")(?:[ \t]+(?:" + _WORD + r"))?)[ \t]+"
+    r"(?:Bey|Hanım|BEY|HANIM|Beyefendi|Hanımefendi|Hn\.)(?![^\W\d_])"
+)
+_UNVAN = frozenset(
+    w.casefold()
+    for w in """Müdür Müdürü Başkan Başkanı Hoca Hocam Doktor Dr Avukat Av Mühendis Şef Usta Amir Yönetici Sorumlu
+    Genel Bölüm Birim Proje Satış Muhasebe İnsan Kaynakları Müşteri Firma Şirket Sayın Sn""".split()
+)
+_TEK_ALAN_ETIKET = frozenset({"ad", "adi", "soyad", "soyadi", "isim", "ismi", "soyisim", "soyismi", "ve", "ile"})
 _TOKEN = re.compile(r"[^\W\d_]+")
 _CAP = re.compile(_WORD)
 
@@ -203,6 +242,9 @@ _TR_FOLD = str.maketrans("çÇğĞıIİiöÖşŞüÜâÂîÎûÛ", "ccggiiiiooss
 def fold(word: str) -> str:
     """Türkçe karakterleri ASCII'ye indirir ("Resül" → "resul"); ASCII yazılmış belgelerde de eşleşsin."""
     return word.translate(_TR_FOLD).lower()
+
+
+_FIELD_FOLD = frozenset(fold(w) for w in _FIELD_WORDS)
 
 
 _FIRST_FOLDED = frozenset(fold(n) for n in FIRST_NAMES)
@@ -249,6 +291,14 @@ def _second_surname(text: str, words: list[re.Match[str]], k: int) -> bool:
     return True
 
 
+def find_parent_names(text: str) -> Iterator[tuple[int, int]]:
+    """Anne/baba adı etiketinden sonraki ad (ya da "Ayşe / Ali" çifti)."""
+    for m in _PARENT.finditer(text):
+        if any(_alan_sozcugu(w) for w in re.findall(r"[^\W\d_]+", m.group(1))):
+            continue
+        yield m.start(1), m.end(1)
+
+
 def find_person_names(text: str) -> Iterator[tuple[int, int, bool]]:
     """(başlangıç, bitiş, etiketli_mi) üretir."""
     for m in _LABEL.finditer(text):
@@ -258,6 +308,38 @@ def find_person_names(text: str) -> Iterator[tuple[int, int, bool]]:
         strong = _STRONG.fullmatch(m.group(1).strip()) is not None
         if strong or any(_is_first(w) for w in text[span[0]:span[1]].split()):
             yield span[0], span[1], True
+        if strong:
+            # "AD, SOYAD : Ayşe Kaya, Mehmet Demir": güçlü etiketten sonra virgülle gelen ikinci ad da kişidir.
+            ek = re.match(r",[ \t]*((?:" + _WORD + r")(?:[ \t]+(?:" + _WORD + r")){1,3})", text[m.end(2):])
+            if ek:
+                s2 = _trim(text, m.end(2) + ek.start(1), m.end(2) + ek.end(1))
+                if s2:
+                    yield s2[0], s2[1], True
+    for m in _HITAP.finditer(text):
+        sozcukler = list(re.finditer(r"[^\W\d_]+", m.group(1)))
+
+        def ad_degil(w: str) -> bool:
+            return w.casefold() in _UNVAN or _alan_sozcugu(w) or fold(w) in _HEADING_WORDS
+
+        # "Genel Müdür Ahmet Bey", "Rapor Ayşe Hanım'a": öndeki unvan ya da bilinen ad olmayan sözcük atılır.
+        while len(sozcukler) > 1 and (ad_degil(sozcukler[0].group()) or not _is_first(sozcukler[0].group())):
+            sozcukler.pop(0)
+        if not sozcukler or ad_degil(sozcukler[0].group()):
+            continue
+        yield m.start(1) + sozcukler[0].start(), m.start(1) + sozcukler[-1].end(), True
+    for m in _SOYAD_VIRGUL_AD.finditer(text):
+        if not any(_alan_sozcugu(w) for w in re.findall(r"[^\W\d_]+", m.group(1))):
+            yield m.start(1), m.end(1), True
+    for m in _TEK_ALAN.finditer(text):
+        w = m.group(1)
+        if (
+            fold(w) in _TEK_ALAN_ETIKET
+            or _alan_sozcugu(w)
+            or w.casefold() in _NOT_SURNAME
+            or fold(w) in _HEADING_WORDS
+        ):
+            continue  # "Adı Soyadı" başlığındaki "Soyadı" değer değildir
+        yield m.start(1), m.end(1), True
     # Sözlük yolu: sözcükleri sırayla gez; ad + (ikinci ad) + soyad.
     words = list(_TOKEN.finditer(text))
     i = 0

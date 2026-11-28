@@ -16,6 +16,8 @@ Güvenlik:
 
 from __future__ import annotations
 
+import bisect
+import json
 import os
 import re
 import tempfile
@@ -26,6 +28,19 @@ from pathlib import Path
 
 from .detect import HIGH, MEDIUM, Finding, detect
 from .loose import find_split_cells
+from .jsonmetin import (
+    ALAN_TURLERI,
+    SOYAD_YAYMA,
+    alt_parcalar,
+    anahtar,
+    buyuk_harfli,
+    gecerli_json,
+    json_kacisi,
+    json_parcalari,
+    json_yapraklari,
+    soyad_kaynaklari,
+    sozcuk_deseni,
+)
 from .names import name_hints
 from .pdf import PdfError, _normalize, count_types, unique_path
 from .rules import BLACKOUT, BLUR, Rules, kacak_iletisi, kacak_kabul
@@ -66,7 +81,7 @@ class TextFinding:
 @dataclass
 class TextScan:
     text: str
-    fmt: str  # "xml" | "txt" | "csv"
+    fmt: str  # "xml" | "json" (geçerli JSON) | "txt" | "csv" ...
     encoding: str
     findings: list[TextFinding]
     warnings: list[str] = field(default_factory=list)
@@ -258,7 +273,117 @@ def _text_replacement(f: Finding, rules: Rules, fmt: str, encoding: str) -> str:
             out = _BLACKOUT_FALLBACK
     else:
         out = rules.replacement_for(f, ascii_only=False)
-    return escape(out, quote=True) if fmt == "xml" else out
+    if fmt == "xml":
+        return escape(out, quote=True)
+    if fmt == "json":
+        return json_kacisi(out)
+    return out
+
+
+def _yay(text: str, spans: list[tuple[int, int]], findings: list[TextFinding], rules: Rules, fmt: str, encoding: str) -> list[TextFinding]:
+    """Değer yayma: belgede bulunan bir değerin, sözcük sınırına uyan öteki geçişleri de aynı türden bulgu olur.
+
+    Kişi adı ya da özel kalıp bir alanda bağlamıyla bulunup başka bir alanda (cümle içinde, küçük harfle)
+    bulunamayınca değer çıktıda kalıyor ve kaçak denetimi kaydı haklı olarak durduruyordu (CISO denemesi).
+    Yalnızca taranan bölümlerin (JSON'da dize değerleri, XML'de içerik) tam içindeki geçişler alınır.
+    """
+    kaynak: dict[tuple[str, ...], TextFinding] = {}
+    for f in findings:
+        v = f.finding.value
+        if f.finding.source.startswith("sütun-") or len(_normalize(v)) < 3 or _normalize(v) in _normalize(f.replacement):
+            continue
+        k = anahtar(v)
+        if k and (k not in kaynak or len(v) > len(kaynak[k].finding.value)):
+            kaynak[k] = f
+    if not kaynak:
+        return []
+    araliklar = sorted((f.finding.start, f.finding.end) for f in findings)
+    baslar = [a for a, _ in araliklar]
+    span_bas = [a for a, _ in spans]
+
+    def kapsanmis(s: int, e: int) -> bool:
+        # Tam e'de başlayan komşu bulgu örtüşmez: bisect_left ile yalnızca e'den önce başlayanlar.
+        i = bisect.bisect_left(baslar, e) - 1
+        while i >= 0:
+            a, b = araliklar[i]
+            if b > s:
+                return True
+            if a < s - 2000:  # bulgular kısadır; çok geride çakışma aranmaz
+                break
+            i -= 1
+        return False
+
+    def bolumde(s: int, e: int) -> bool:
+        i = bisect.bisect_right(span_bas, s) - 1
+        return i >= 0 and spans[i][0] <= s and e <= spans[i][1]
+
+    out: list[TextFinding] = []
+    eklenen: list[tuple[int, int]] = []
+    kucuk = text.casefold()
+    # Her değer ayrı desenle aranır (uzun değer önce). Tek birleşik desende reddedilen uzun bir eşleşme
+    # aynı noktadaki kısa değeri de tüketiyordu (ör. "ad.kurum-alan-adı" içindeki ad).
+    for f0 in sorted(kaynak.values(), key=lambda f: len(f.finding.value), reverse=True):
+        p = sozcuk_deseni(f0.finding.value)
+        ilk = anahtar(f0.finding.value)[0]
+        if not p or ilk not in kucuk:
+            continue
+        for m in re.finditer(p, text, re.IGNORECASE):
+            s, e = m.span()
+            if not bolumde(s, e) or kapsanmis(s, e):
+                continue
+            j = bisect.bisect_left(eklenen, (e, e)) - 1
+            if j >= 0 and eklenen[j][1] > s or (j + 1 < len(eklenen) and eklenen[j + 1][0] < e):
+                continue
+            bisect.insort(eklenen, (s, e))
+            yeni = Finding(f0.finding.type, s, e, text[s:e], f0.finding.confidence, "yayma")
+            out.append(TextFinding(f"t:{s}:{e}", yeni, _text_replacement(yeni, rules, fmt, encoding)))
+    for soyad, f0 in soyad_kaynaklari(findings):
+        for m in re.finditer(r"(?<!\w)" + re.escape(soyad) + r"(?!\w)", text, re.IGNORECASE):
+            s, e = m.span()
+            if not buyuk_harfli(m.group()) or not bolumde(s, e) or kapsanmis(s, e):
+                continue
+            j = bisect.bisect_left(eklenen, (e, e)) - 1
+            if j >= 0 and eklenen[j][1] > s or (j + 1 < len(eklenen) and eklenen[j + 1][0] < e):
+                continue
+            bisect.insort(eklenen, (s, e))
+            yeni = Finding("kisi_adi", s, e, text[s:e], f0.finding.confidence, SOYAD_YAYMA)
+            out.append(TextFinding(f"t:{s}:{e}", yeni, _text_replacement(yeni, rules, fmt, encoding)))
+    return out
+
+
+def _json_alan_bulgulari(text: str, parcalar, rules: Rules, encoding: str) -> list[TextFinding]:
+    """`first_name`, `email`, `username`, `phone` gibi alanların değeri içeriğe bakılmadan o türden bulgu olur."""
+    out = []
+    for p in parcalar:
+        tur = ALAN_TURLERI.get(p.alan or "")
+        if not tur or tur not in rules.types or not rules.types[tur].enabled or not text[p.start:p.end].strip():
+            continue
+        f = Finding(tur, p.start, p.end, text[p.start:p.end], HIGH, "alan adı")
+        out.append(TextFinding(f"t:{p.start}:{p.end}", f, _text_replacement(f, rules, "json", encoding)))
+    return out
+
+
+def _json_sayilari_tirnakla(findings: list[TextFinding], parcalar) -> list[TextFinding]:
+    """Sayı belirtecindeki bulgu belirtecin tamamını kaplar ve tırnaklı dize olarak yazılır (JSON geçerli kalır)."""
+    sayilar = [(p.start, p.end) for p in parcalar if p.sayi]
+    if not sayilar:
+        return findings
+    baslar = [a for a, _ in sayilar]
+    out: list[TextFinding] = []
+    goruldu: set[tuple[int, int]] = set()
+    for f in findings:
+        i = bisect.bisect_right(baslar, f.finding.start) - 1
+        if i >= 0 and sayilar[i][0] <= f.finding.start and f.finding.end <= sayilar[i][1]:
+            a, b = sayilar[i]
+            if (a, b) in goruldu:
+                continue  # aynı sayıdaki ikinci parça: belirtecin tamamı zaten değişiyor
+            goruldu.add((a, b))
+            g = f.finding
+            yeni = Finding(g.type, a, b, g.value, g.confidence, g.source)
+            out.append(TextFinding(f"t:{a}:{b}", yeni, '"' + f.replacement + '"'))
+        else:
+            out.append(f)
+    return out
 
 
 def _scan_text(text: str, fmt: str, encoding: str, rules: Rules) -> TextScan:
@@ -266,7 +391,14 @@ def _scan_text(text: str, fmt: str, encoding: str, rules: Rules) -> TextScan:
         raise PdfError("DOCTYPE içeren XML güvenlik nedeniyle desteklenmiyor")
     findings: list[TextFinding] = []
     embedded: list[tuple[int, int]] = []
-    spans = _content_spans(text, fmt)
+    if fmt == "json" and not gecerli_json(text):
+        fmt = "txt"  # bozuk JSON eskisi gibi düz metin olarak taranır
+    parcalar = json_parcalari(text) if fmt == "json" else []
+    if fmt == "json":
+        spans = [ap for p in parcalar for ap in alt_parcalar(text, p.start, p.end) if text[ap[0]:ap[1]].strip()]
+    else:
+        spans = _content_spans(text, fmt)
+    yayma_bolumleri = list(spans)
     hints = (
         name_hints([text[a:b] for a, b in spans if not (fmt == "xml" and _BASE64.fullmatch(text[a:b]))])
         if rules.types["kisi_adi"].enabled
@@ -312,6 +444,18 @@ def _scan_text(text: str, fmt: str, encoding: str, rules: Rules) -> TextScan:
                 return any(c.finding.start <= f.finding.start and f.finding.end <= c.finding.end for c in columns)
 
             findings = sorted([f for f in findings if not inside(f)] + columns, key=lambda f: f.finding.start)
+    if fmt == "json":
+        alanlar = _json_alan_bulgulari(text, parcalar, rules, encoding)
+        if alanlar:
+            def alanda(f: TextFinding) -> bool:
+                return any(a.finding.start < f.finding.end and f.finding.start < a.finding.end for a in alanlar)
+
+            findings = [f for f in findings if not alanda(f)] + alanlar
+    if yayma_bolumleri:
+        findings = sorted(findings, key=lambda f: f.finding.start)
+        findings = sorted(findings + _yay(text, yayma_bolumleri, findings, rules, fmt, encoding), key=lambda f: f.finding.start)
+    if fmt == "json":
+        findings = _json_sayilari_tirnakla(findings, parcalar)
     warnings = []
     if fmt == "csv" and rules.column_actions:
         actions, k_warning = _table_actions(text, rules, encoding)
@@ -403,6 +547,15 @@ def _verify(out: str, scan: TextScan, included: list[TextFinding]) -> None:
         parts = [t for t in root.itertext() if isinstance(t, str)]
         parts += [v for el in root.iter() for v in el.attrib.values()]
         readable += "".join(parts)
+    if scan.fmt == "json":
+        try:
+            veri = json.loads(out)
+        except ValueError:
+            raise PdfError("Maskeleme JSON yapısını bozacaktı; dosya yazılmadı") from None
+        # JSON'da yalnızca değerler ve anahtarlar okunur; arama sözcük sınırıyla yapılır. Ham metinde
+        # noktalamasız karşılaştırma kısa adları ve noktasız IP'leri UUID ya da sayı dizilerinin içinde
+        # "buluyor", gerçek kaçak olmadan kaydı engelliyordu.
+        yapraklar = "\n".join(json_yapraklari(veri))
     text = _normalize(readable)
     included_ids = {f.id for f in included}
     kept = {_normalize(f.finding.value) for f in scan.findings if f.id not in included_ids}
@@ -411,12 +564,25 @@ def _verify(out: str, scan: TextScan, included: list[TextFinding]) -> None:
     # çakışabileceği için bu denetime girmez.
     # Çıktı ham biçimiyle (XML etiketleri, JSON anahtarları dahil) okunur; 1-2 karakterlik değerler (bina no "5")
     # orada rastlantıyla geçer ve gerçek kaçak olmadan kaydı engellerdi.
-    must_be_gone: dict[str, str] = {}
+    must_be_gone: dict[str, tuple[str, str]] = {}
     for f in included:
         v = _normalize(f.finding.value)
-        if len(v) >= 3 and v not in _normalize(f.replacement) and not f.finding.source.startswith("sütun-") and v not in kept:
-            must_be_gone.setdefault(v, f.finding.type)
-    leaked = [tur for v, tur in must_be_gone.items() if v in text]
+        if (
+            len(v) >= 3
+            and v not in _normalize(f.replacement)
+            and not f.finding.source.startswith("sütun-")
+            and f.finding.source != SOYAD_YAYMA
+            and v not in kept
+        ):
+            must_be_gone.setdefault(v, (f.finding.type, f.finding.value))
+    if scan.fmt == "json":
+        leaked = [
+            tur
+            for tur, deger in must_be_gone.values()
+            if (p := sozcuk_deseni(deger)) and re.search(p, yapraklar, re.IGNORECASE)
+        ]
+    else:
+        leaked = [tur for v, (tur, _deger) in must_be_gone.items() if v in text]
     if leaked and not kacak_kabul(leaked):
         raise PdfError(kacak_iletisi(leaked))
 

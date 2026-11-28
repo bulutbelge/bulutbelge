@@ -26,7 +26,7 @@ from lxml import etree
 
 from .detect import Finding, detect
 from .names import name_hints
-from .pdf import PdfError, _normalize, count_types, unique_path
+from .pdf import PdfError, _normalize, count_types, kalan_turler, unique_path
 from .rules import Rules, kacak_iletisi, kacak_kabul
 
 UDF_EXTS = {".udf"}
@@ -260,12 +260,13 @@ def mask_udf(
         again = _units(_parse(zo.read(CONTENT_PART)))
         if sum(len(_get(u)) for u in again) != sum(len(t) for t in texts):
             raise PdfError("UDF maskelemesinde metin uzunluğu değişti. Dosya yazılmadı.")
-    text = _normalize(_all_text(data))
     kept = {_normalize(f.finding.value) for f in findings if f.id in excluded}
     gone: dict[str, str] = {}
     for f in included:
-        gone.setdefault(_normalize(f.finding.value), f.finding.type)
-    leaked = [tur for v, tur in gone.items() if v and v not in kept and v in text]
+        v = _normalize(f.finding.value)
+        if v not in kept:
+            gone.setdefault(v, f.finding.type)
+    leaked = kalan_turler(gone, _all_text(data))
     if leaked and not kacak_kabul(leaked):
         raise PdfError(kacak_iletisi(leaked, "belgenin başka bir yerinde"))
 

@@ -13,6 +13,7 @@ taranır; işaretli bir değer hâlâ okunabiliyorsa dosya yazılmaz (kaçak tes
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import unicodedata
 from dataclasses import dataclass, field
@@ -21,13 +22,14 @@ from pathlib import Path
 import pymupdf
 
 from .detect import HIGH, MEDIUM, Finding, detect
+from .jsonmetin import anahtar, SOYAD_YAYMA, buyuk_harfli, soyad_kaynaklari, sozcuk_deseni
 from .blur import blur_png
 from .image import ImageError, image_to_doc, is_image, metadata_warnings, save_doc_as_image
 from .faces import face_remains, find_faces
 from .names import name_hints
 from .visual_pii import find_barcodes_qr, find_visual_mrz, find_visual_plates, find_visual_stamps
 from .ocr import SCAN_DPI, ocr_available, ocr_textpage
-from .rules import BLACKOUT, BLUR, LABEL, Rules, kacak_iletisi, kacak_kabul
+from .rules import BLACKOUT, BLUR, LABEL, Rules, header_key, kacak_iletisi, kacak_kabul
 from .signatures import (
     _KALAN_ORAN,
     _fold,
@@ -257,6 +259,192 @@ def _page_text(
     return "".join(chars), boxes
 
 
+def _satir_gruplari(text: str, boxes: list[pymupdf.Rect | None]) -> list[list] | None:
+    """Metin satırı parçalarını (ayraçsız karakter dizileri; tabloda çoğu zaman bir hücre) dikeyde en az yarı
+    yarıya örtüşenler bir arada olacak biçimde görsel satırlara gruplar: [y0, y1, [(kutu, indeksler)]],
+    yukarıdan aşağı. İki parçadan azsa None."""
+    satirlar: list[tuple[pymupdf.Rect, list[int]]] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        j = i
+        while j < n and boxes[j] is not None:
+            j += 1
+        if j > i:
+            kutular = [boxes[k] for k in range(i, j) if not boxes[k].is_empty]
+            if kutular:
+                r = pymupdf.Rect(kutular[0])
+                for b in kutular[1:]:
+                    r |= b
+                satirlar.append((r, list(range(i, j))))
+        i = j + 1
+    if len(satirlar) < 2:
+        return None
+    gruplar: list[list] = []
+    for r, ind in sorted(satirlar, key=lambda t: (t[0].y0, t[0].x0)):
+        for g in gruplar:
+            ortusme = min(g[1], r.y1) - max(g[0], r.y0)
+            if ortusme >= 0.5 * max(min(g[1] - g[0], r.height), 0.1):
+                g[2].append((r, ind))
+                g[0], g[1] = min(g[0], r.y0), max(g[1], r.y1)
+                break
+        else:
+            gruplar.append([r.y0, r.y1, [(r, ind)]])
+    gruplar.sort(key=lambda g: g[0])
+    return gruplar
+
+
+_SAYISAL_SUTUN = frozenset({"tc_kimlik", "sgk", "sicil_no", "iban", "telefon", "vkn", "dogum_tarihi", "musteri_no", "kredi_karti"})
+
+
+def _sutun_degeri_uygun(tur: str, deger: str) -> bool:
+    """Tablo hücresi sütunun türüne uyuyor mu: başlığın altına düşen sıradan sözcük ya da başka alanın etiketi
+    sayısal türden bulgu olmasın (ilk denemede "Sicil No" altındaki sözcükler dosyaları reddettiriyordu)."""
+    rakam = sum(c.isdigit() for c in deger)
+    if tur in _SAYISAL_SUTUN:
+        return rakam >= 4
+    if tur == "kisi_adi":
+        from .names import _alan_sozcugu
+
+        sozcukler = re.findall(r"[^\W\d_]+", deger)
+        return rakam == 0 and 1 <= len(sozcukler) <= 5 and not any(_alan_sozcugu(w) for w in sozcukler)
+    if tur == "eposta":
+        return "@" in deger
+    return any(c.isalpha() for c in deger)
+
+
+def _tablo_sutun_bulgulari(
+    page_no: int, text: str, boxes: list, findings: list[PdfFinding], rules: Rules
+) -> list[PdfFinding]:
+    """PDF tablosunda başlığı sütun sözlüğüyle eşleşen sütunun altındaki hücreler o türden bulgu olur.
+
+    Excel'deki sütun sözlüğünün PDF karşılığı: "AD SOYAD", "SGK NO", "BABA ADI" başlıklı listelerde değerler
+    etiketsiz alt alta yazılır ve sözlükte olmayan ad ya da etiketsiz numara kalıyordu (28 Kasım personel
+    belgeleri). Başlık satırı: en az 3 hücreli ve en az bir hücresi sözlükle eşleşen görsel satır. Altındaki
+    satırlarda başlık hücresiyle yatayda örtüşen hücreler alınır; tablo, sütunlara düşen hücre kalmayınca ya da
+    büyük bir dikey boşlukta biter.
+    """
+    if not rules.column_rules:
+        return []
+    gruplar = _satir_gruplari(text, boxes)
+    if not gruplar:
+        return []
+    dolu = [(f.finding.start, f.finding.end) for f in findings if f.page == page_no and f.kind == "metin" and f.finding.start >= 0]
+    out: list[PdfFinding] = []
+    gi = 0
+    while gi < len(gruplar):
+        y0, y1, parcalar = gruplar[gi]
+        basliklar = []
+        for r, ind in parcalar:
+            tur = rules.column_type(text[ind[0] : ind[-1] + 1].strip(" :"))
+            if tur:
+                basliklar.append((r, tur))
+        if not basliklar or len(parcalar) < 3:
+            gi += 1
+            continue
+        etiketler = {header_key(text[i[0] : i[-1] + 1]) for _r, i in parcalar}
+        onceki_alt = y1
+        satir_yuksekligi = max(y1 - y0, 4.0)
+        bos = 0
+        gj = gi + 1
+        while gj < len(gruplar):
+            g0, g1, alt_parcalar = gruplar[gj]
+            if g0 - onceki_alt > 4 * satir_yuksekligi:
+                break
+            yeni_baslik = sum(1 for _r, i in alt_parcalar if rules.column_type(text[i[0] : i[-1] + 1].strip(" :")))
+            if yeni_baslik and len(alt_parcalar) >= 3:
+                break  # sonraki tablonun başlığı
+            dusen = 0
+            for r, ind in alt_parcalar:
+                for hr, tur in basliklar:
+                    ortak = min(r.x1, hr.x1) - max(r.x0, hr.x0)
+                    if ortak < 0.5 * min(r.width, max(hr.width, 1.0)):
+                        continue
+                    dusen += 1
+                    deger = text[ind[0] : ind[-1] + 1]
+                    yalin = deger.strip()
+                    if (
+                        len(yalin) < 2
+                        or header_key(yalin) in etiketler
+                        or rules.column_type(yalin)
+                        or not _sutun_degeri_uygun(tur, yalin)
+                    ):
+                        break
+                    bas = ind[0] + (len(deger) - len(deger.lstrip()))
+                    son = bas + len(yalin)
+                    if any(a < son and bas < b for a, b in dolu):
+                        break
+                    rects = _span_rects(boxes, bas, son)
+                    if not rects:
+                        break
+                    dolu.append((bas, son))
+                    f = Finding(tur, bas, son, yalin, HIGH, "sütun")
+                    out.append(PdfFinding(id=f"p{page_no}:{bas}:{son}", page=page_no, finding=f, rects=rects, replacement=rules.replacement_for(f)))
+                    break
+            bos = 0 if dusen else bos + 1
+            if bos >= 2:
+                break
+            onceki_alt = g1
+            gj += 1
+        gi = gj if gj > gi + 1 else gi + 1
+    return out
+
+
+def _gorsel_satirlar(text: str, boxes: list[pymupdf.Rect | None]) -> tuple[str, list[pymupdf.Rect | None], list[int]] | None:
+    """Sayfa metnini görsel satırlara göre yeniden dizer: dikeyde en az yarı yarıya örtüşen metin satırları
+    soldan sağa tek satır olur. (metin, kutular, her karakterin asıl metindeki sırası; ayraç için -1) döner;
+    sıra değişmiyorsa None.
+
+    Form PDF'lerinde etiketler bir blokta, değerler başka blokta yazılır; metin sırasında "Adı", "Soyadı",
+    "Doğum Tarihi" alt alta, değerler sayfanın başka yerinde geçer ve etiketli tespit çalışmaz (28 Kasım
+    personel bilgi formu). Görsel satırda etiket ile değer yan yanadır.
+    """
+    n = len(text)
+    gruplar = _satir_gruplari(text, boxes)
+    if gruplar is None:
+        return None
+    sira: list[int] = []
+    for g in sorted(gruplar, key=lambda g: g[0]):
+        for k, (_r, ind) in enumerate(sorted(g[2], key=lambda t: t[0].x0)):
+            if k:
+                sira.append(-1)
+            sira.extend(ind)
+        sira.append(-2)
+    if [k for k in sira if k >= 0] == [k for k in range(n) if boxes[k] is not None]:
+        return None
+    yeni = "".join(" " if k == -1 else "\n" if k == -2 else text[k] for k in sira)
+    yeni_kutular = [None if k < 0 else boxes[k] for k in sira]
+    return yeni, yeni_kutular, [k if k >= 0 else -1 for k in sira]
+
+
+def _gorsel_satir_bulgulari(
+    page_no: int, text: str, boxes: list, findings: list[PdfFinding], rules: Rules, hints, lead: bool
+) -> list[PdfFinding]:
+    """Görsel satır sırasındaki metinde bulunup asıl sırada bulunmayan bulgular (konumları asıl metne göre)."""
+    g = _gorsel_satirlar(text, boxes)
+    if g is None:
+        return []
+    gt, gk, sira = g
+    dolu = [(f.finding.start, f.finding.end) for f in findings if f.page == page_no and f.kind == "metin" and f.finding.start >= 0]
+    out: list[PdfFinding] = []
+    for f in detect(gt, rules, hints, lead=lead):
+        asil = [sira[k] for k in range(f.start, f.end) if sira[k] >= 0]
+        if not asil:
+            continue
+        s, e = min(asil), max(asil) + 1
+        if any(a < e and s < b for a, b in dolu):
+            continue
+        rects = _span_rects(gk, f.start, f.end)
+        if not rects:
+            continue
+        dolu.append((s, e))
+        yeni = Finding(f.type, s, e, f.value, f.confidence, f.source or "görsel satır")
+        out.append(
+            PdfFinding(id=f"p{page_no}:{s}:{e}", page=page_no, finding=yeni, rects=rects, replacement=rules.replacement_for(yeni))
+        )
+    return out
+
+
 def _uncovered_image_rects(page: pymupdf.Page, vector_boxes: list[pymupdf.Rect | None]) -> list[pymupdf.Rect]:
     """Metin katmanı olsa bile üzerinde yeterli vektör karakteri bulunmayan büyük görselleri bulur (karma PDF)."""
     page_area = max(page.rect.get_area(), 1.0)
@@ -419,6 +607,70 @@ def _gorsel_tekrarlarini_ele(findings: list[PdfFinding]) -> list[PdfFinding]:
     return out
 
 
+def _yay(sayfalar: list[tuple[int, str, list]], findings: list[PdfFinding], rules: Rules) -> list[PdfFinding]:
+    """Değer yayma: bir sayfada bulunan metin değerinin, sözcük sınırına uyan öteki geçişleri (aynı ya da
+    başka sayfada) de aynı türden bulgu olur.
+
+    Değer bir yerde bağlamıyla ("Adres:", "Müşteri No") bulunup başka yerde bağlamsız geçince maskeli kopyada
+    kalıyor, kaçak denetimi de dosyayı haklı olarak reddediyordu (28 Kasım personel belgeleri denemesi;
+    JSON için textdoc._yay). Yeni bulgu kaynağı "yayma"dır.
+    """
+    kaynak: dict[tuple[str, ...], PdfFinding] = {}
+    for f in findings:
+        v = f.finding.value
+        if f.kind != "metin" or not f.rects or len(_normalize(v)) < 3 or _normalize(v) in _normalize(f.replacement):
+            continue
+        k = anahtar(v)
+        if k and (k not in kaynak or len(v) > len(kaynak[k].finding.value)):
+            kaynak[k] = f
+    if not kaynak:
+        return []
+    dolu: dict[int, list[tuple[int, int]]] = {}
+    for f in findings:
+        if f.kind == "metin" and f.finding.start >= 0:
+            dolu.setdefault(f.page, []).append((f.finding.start, f.finding.end))
+    out: list[PdfFinding] = []
+    for f0 in sorted(kaynak.values(), key=lambda f: len(f.finding.value), reverse=True):
+        desen = sozcuk_deseni(f0.finding.value)
+        if not desen:
+            continue
+        for sayfa, text, boxes in sayfalar:
+            araliklar = dolu.setdefault(sayfa, [])
+            for m in re.finditer(desen, text, re.IGNORECASE):
+                s, e = m.span()
+                if any(a < e and s < b for a, b in araliklar):
+                    continue
+                rects = _span_rects(boxes, s, e)
+                if not rects:
+                    continue
+                araliklar.append((s, e))
+                yeni = Finding(f0.finding.type, s, e, text[s:e], f0.finding.confidence, "yayma")
+                out.append(
+                    PdfFinding(
+                        id=f"p{sayfa}:{s}:{e}",
+                        page=sayfa,
+                        finding=yeni,
+                        rects=rects,
+                        replacement=rules.replacement_for(yeni),
+                    )
+                )
+    for soyad, f0 in soyad_kaynaklari([f for f in findings if f.kind == "metin"]):
+        desen = re.compile(r"(?<!\w)" + re.escape(soyad) + r"(?!\w)", re.IGNORECASE)
+        for sayfa, text, boxes in sayfalar:
+            araliklar = dolu.setdefault(sayfa, [])
+            for m in desen.finditer(text):
+                s, e = m.span()
+                if not buyuk_harfli(m.group()) or any(a < e and s < b for a, b in araliklar):
+                    continue
+                rects = _span_rects(boxes, s, e)
+                if not rects:
+                    continue
+                araliklar.append((s, e))
+                yeni = Finding("kisi_adi", s, e, text[s:e], f0.finding.confidence, SOYAD_YAYMA)
+                out.append(PdfFinding(id=f"p{sayfa}:{s}:{e}", page=sayfa, finding=yeni, rects=rects, replacement=rules.replacement_for(yeni)))
+    return out
+
+
 def _scan_doc(doc: pymupdf.Document, rules: Rules, previews: bool = False, image: bool = False) -> ScanResult:
     findings: list[PdfFinding] = []
     warnings: list[str] = []
@@ -443,6 +695,7 @@ def _scan_doc(doc: pymupdf.Document, rules: Rules, previews: bool = False, image
         if rules.types["kisi_adi"].enabled
         else frozenset()
     )
+    sayfa_metinleri: list[tuple[int, str, list]] = []
     for index, page in enumerate(doc):
         text, boxes = _page_text(page)
         if text.strip() and page.get_images():
@@ -578,6 +831,7 @@ def _scan_doc(doc: pymupdf.Document, rules: Rules, previews: bool = False, image
             _add_stamps(findings, page, index, stamps, [r.rect for r in ocr_sigs], rules, previews)
             if not text.strip():
                 continue
+        sayfa_metinleri.append((index + 1, text, boxes))
         for f in detect(text, rules, hints, lead=index == 0):
             findings.append(
                 PdfFinding(
@@ -588,6 +842,8 @@ def _scan_doc(doc: pymupdf.Document, rules: Rules, previews: bool = False, image
                     replacement=rules.replacement_for(f),
                 )
             )
+        findings.extend(_gorsel_satir_bulgulari(index + 1, text, boxes, findings, rules, hints, index == 0))
+        findings.extend(_tablo_sutun_bulgulari(index + 1, text, boxes, findings, rules))
     if ocr_pages:
         warnings.append(
             ("Görseldeki yazı" if image else f"Taranmış {len(ocr_pages)} sayfa")
@@ -606,6 +862,7 @@ def _scan_doc(doc: pymupdf.Document, rules: Rules, previews: bool = False, image
             f"{where} metin katmanı yok ve OCR dil dosyaları kurulu değil (kurulum bozuk olabilir). "
             "Otomatik tespit yapılamadı; bu sayfalar maskelenecekse maskeli kopya yazılmaz. BulutBelge'yi yeniden kurun."
         )
+    findings += _yay(sayfa_metinleri, findings, rules)
     findings = _gorsel_tekrarlarini_ele(findings)
     return ScanResult(
         pages=doc.page_count, findings=findings, warnings=warnings, ocr_pages=ocr_pages,
@@ -730,6 +987,37 @@ def _normalize(s: str) -> str:
     """
     t = "".join(c for c in s if not c.isspace()).casefold().replace("\u0307", "").replace("ı", "i")
     return "".join(c for c in t if not unicodedata.category(c).startswith("P"))
+
+
+def kalan_turler(must_be_gone: dict[str, str], ham: str) -> list[str]:
+    """Kaçak denetimi: `_normalize` edilmiş değerlerden çıktı metninde (`ham`) hâlâ okunanların türleri.
+
+    Değerin karakterleri arasında boşluk, satır sonu ya da noktalama bulunabilir ("0532 111 22 33", bölünmüş
+    Word parçası), ama değer başka bir sözcüğün ya da sayının içinde geçiyorsa kaçak sayılmaz. Bütün metni
+    birleştirip alt dize aramak, kısa bir değeri (üç harfli banka kısaltması, kod) komşu sözcüklerin
+    birleşmesinden "buluyor" ve dosyayı yanlışlıkla reddediyordu (28 Kasım personel belgeleri denemesi).
+    """
+    duz = _normalize(ham)
+    katli = ham.casefold().replace("\u0307", "").replace("ı", "i")
+    parcalar: set[str] | None = None
+    out = []
+    for v, tur in must_be_gone.items():
+        # 3 karakterden kısa değer (OCR'ın "tutar" sandığı "10" gibi) her yerde rastlantıyla geçer ve tek başına
+        # bir şey açığa çıkarmaz; bulunduğu yerde maskelenir ama kaçak denetimine girmez (textdoc._yay ile aynı sınır).
+        if len(v) < 3 or v not in duz:
+            continue
+        if len(v) <= 4:
+            # Çok kısa değer ("0,00" -> "000") ayraçlı aramada tablodaki komşu sayılardan rastlantıyla
+            # oluşur; boşlukla ayrılmış bir parçanın tamamı olarak geçiyorsa kaçaktır.
+            if parcalar is None:
+                parcalar = {_normalize(p) for p in ham.split()}
+            if v in parcalar:
+                out.append(tur)
+            continue
+        desen = r"(?<![^\W_])" + r"[\W_]*".join(re.escape(c) for c in v) + r"(?![^\W_])"
+        if re.search(desen, katli):
+            out.append(tur)
+    return out
 
 
 _HELV_SPAN = 1.378  # helv için arama kutusu yüksekliği / yazı boyutu
@@ -971,7 +1259,16 @@ def mask_pdf(
             doc[page_index].insert_image(rect, stream=blur_png(rect.width, rect.height, kind), keep_proportion=False)
 
         # Meta veri, XML meta veri, ekler, JavaScript, form alanları, bağlantılar, gizli metin.
-        doc.scrub()
+        try:
+            doc.scrub()
+        except RuntimeError:
+            # Bozuk nesne başvurusu ("cannot find object in xref"): belge çöp toplanarak yeniden yazılır (kopuk
+            # başvurular atılır) ve temizlik onarılmış kopyada tekrarlanır. Maskeleme (redaksiyon) uygulanmış
+            # hâliyle taşınır; kaçak denetimi kaydedilen dosyada yine çalışır (28 Kasım personel denemesi).
+            onarilmis = pymupdf.open("pdf", doc.tobytes(garbage=4, clean=True))
+            doc.close()
+            doc = onarilmis
+            doc.scrub()
         _betikleri_temizle(doc)  # scrub katalogdaki OpenAction/AA betiklerini silmez
         doc.set_metadata({})
         if strip_bookmarks:
@@ -1160,19 +1457,19 @@ def _drop_pages(path: str, drop: list[int], included: list[PdfFinding], all_find
         must_be_gone: dict[str, str] = {}
         for f in all_findings:
             v = _normalize(f.finding.value)
-            if f.kind == "metin" and f.page in drop and v not in kept_pages_values:
+            if f.kind == "metin" and f.page in drop and v not in kept_pages_values and f.finding.source != SOYAD_YAYMA:
                 must_be_gone.setdefault(v, f.finding.type)
         for f in included:
             v = _normalize(f.finding.value)
-            if f.kind == "metin" and v not in _normalize(f.replacement):
+            if f.kind == "metin" and v not in _normalize(f.replacement) and f.finding.source != SOYAD_YAYMA:
                 must_be_gone.setdefault(v, f.finding.type)
         included_ids = {i.id for i in included}
         for f in all_findings:
             if f.id not in included_ids and f.page in keep_pages:
                 must_be_gone.pop(_normalize(f.finding.value), None)
         with _open(tmp) as out:
-            text = _normalize("".join(page.get_text("text", flags=_TEXT_FLAGS) for page in out))
-        leaked = [tur for v, tur in must_be_gone.items() if v and v in text]
+            text = "\n".join(page.get_text("text", flags=_TEXT_FLAGS) for page in out)
+        leaked = kalan_turler(must_be_gone, text)
         if leaked and not kacak_kabul(leaked):
             raise PdfError(kacak_iletisi(leaked, "kopyada"))
         os.replace(tmp, path)
@@ -1408,7 +1705,7 @@ def _verify_no_leak(
     must_be_gone: dict[str, str] = {}
     for f in text_included:
         v = _normalize(f.finding.value)
-        if v not in _normalize(f.replacement) and v not in kept:
+        if v not in _normalize(f.replacement) and v not in kept and f.finding.source != SOYAD_YAYMA:
             must_be_gone.setdefault(v, f.finding.type)
 
     kept_digests = {f.image_digest for f in excluded if f.image_digest}
@@ -1419,11 +1716,11 @@ def _verify_no_leak(
 
     out = _open(path)
     try:
-        text = _normalize("".join(page.get_text("text", flags=_TEXT_FLAGS) for page in out))
+        text = "\n".join(page.get_text("text", flags=_TEXT_FLAGS) for page in out)
         for page_no in ocr_pages or []:
             page = out[page_no - 1]
-            text += _normalize(page.get_text("text", textpage=ocr_textpage(page, image)))
-        leaked = [tur for v, tur in must_be_gone.items() if v and v in text]
+            text += "\n" + page.get_text("text", textpage=ocr_textpage(page, image))
+        leaked = kalan_turler(must_be_gone, text)
         if gone_digests:
             for page in out:
                 leaked += [gone_digests[d] for info in page.get_image_info(hashes=True) if (d := info.get("digest")) in gone_digests]
