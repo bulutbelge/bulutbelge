@@ -1846,8 +1846,8 @@ export function StudioWorkspace(p: SharedLayoutProps) {
 
             <div className="studio-recent-summary-card">
               <div className="studio-recent-summary-top">
-                <span className="done-icon">
-                  <Icon name="check" size={22} />
+                <span className={inspectedRecent.leaked?.length ? "done-icon warn" : "done-icon"}>
+                  <Icon name={inspectedRecent.leaked?.length ? "alert" : "check"} size={22} />
                 </span>
                 <div>
                   <b>{splitPath(inspectedRecent.path).name}</b>
@@ -1878,7 +1878,11 @@ export function StudioWorkspace(p: SharedLayoutProps) {
                 </div>
                 <div className="studio-recent-meta-row">
                   <span>{t("Durum")}</span>
-                  <b className="ok">{t("Doğrulandı · Üstveri temiz")}</b>
+                  {inspectedRecent.leaked?.length ? (
+                    <b className="warn">{t("Kaçağa rağmen kaydedildi")}</b>
+                  ) : (
+                    <b className="ok">{t("Doğrulandı · Üstveri temiz")}</b>
+                  )}
                 </div>
                 {!!inspectedRecent.droppedPages && (
                   <div className="studio-recent-meta-row">
@@ -2874,11 +2878,17 @@ export function WizardWorkspace(p: SharedLayoutProps) {
 
           <div className={["wizard-step", step === 3 ? "active done-step" : "upcoming"].join(" ")}>
             <span className="wizard-step-num">
-              {step === 3 ? <Icon name="check" size={14} /> : "3"}
+              {step === 3 ? <Icon name={p.done?.leaked?.length ? "alert" : "check"} size={14} /> : "3"}
             </span>
             <span className="wizard-step-text">
-              <b>{t("3. Güvenli Kopya Hazır")}</b>
-              <small>{p.done ? t("Temizlendi ve doğrulandı") : t("İz bırakmadan kaydedilir")}</small>
+              <b>{p.done?.leaked?.length ? t("3. Kopya Kaydedildi") : t("3. Güvenli Kopya Hazır")}</b>
+              <small>
+                {p.done?.leaked?.length
+                  ? t("Kaçağa rağmen kaydedildi")
+                  : p.done
+                    ? t("Temizlendi ve doğrulandı")
+                    : t("İz bırakmadan kaydedilir")}
+              </small>
             </span>
           </div>
         </div>

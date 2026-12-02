@@ -25,6 +25,9 @@ _TRAIL = re.compile(r"[\s:#=\-–—]+$")
 # Etiketi önceki cümle parçasından ayıran işaretler ("(Tel: …", "…, Ref: …").
 _CUT = re.compile(r".*(?:[(\[,;|]|\.\s)")
 _WORD = re.compile(r"[a-zçğıöşü0-9.'’]+")
+# Aynı satırda önceki alanın değeri ("TC Kimlik No: 1000… Telefon: …"): etiket o değerden sonra başlar.
+# Yoksa telefonun önündeki pencere "TC Kimlik No: 1000… Telefon" olur ve telefon TC sayılır.
+_ONCEKI_DEGER = re.compile(r".*\d\S*\s")
 
 # Sıra önemli: "Vergi Kimlik No" vergi, "Kimlik Kartı" TC sayılır.
 _KINDS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -60,7 +63,7 @@ def label_before(text: str, start: int) -> str:
         prev = text[prev_start:line_start - 1].rstrip()
         if prev.endswith(":"):
             prefix = _TRAIL.sub("", prev[-_MAX_CHARS:])
-    prefix = _CUT.sub("", prefix).strip()
+    prefix = _ONCEKI_DEGER.sub("", _CUT.sub("", prefix)).strip()
     words = prefix.split()
     return " ".join(words[-_MAX_WORDS:])
 

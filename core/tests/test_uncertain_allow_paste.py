@@ -9,6 +9,7 @@ from bulutbelge_core.allowlist import AllowMatcher, normalize, value_hash
 from bulutbelge_core.detect import HIGH, LOW, MEDIUM, detect
 from bulutbelge_core.paste import clean_text, scan_paste
 from bulutbelge_core.pdf import PdfError, mask_pdf
+from bulutbelge_core.profiles import builtin_profiles
 from bulutbelge_core.rules import Rules
 
 from fake_data import fake_tc
@@ -49,6 +50,12 @@ def test_label_reads_last_words_before_value():
     # Parantez ve virgül önceki parçayı keser.
     text = f"Uzman: Ali (Tel: {BAD_TC}"
     assert label_before(text, text.index(BAD_TC)) == "Tel"
+    # Önceki alanın değeri etiketi keser (30 Kasım Windows denemesi: aynı satırdaki telefon TC sayılıyordu).
+    tc = fake_tc()
+    text = f"TC Kimlik No: {tc} Telefon: 05321112233"
+    assert label_before(text, text.index("0532")) == "Telefon"
+    turler = {f.value: f.type for f in detect(text, Rules.from_dict(next(p for p in builtin_profiles() if p["id"] == "musteri")))}
+    assert turler == {tc: "tc_kimlik", "05321112233": "telefon"}
     # Form düzeni: etiket önceki satırda.
     text = f"TC Kimlik No:\n{BAD_TC}"
     assert label_before(text, text.index(BAD_TC)) == "TC Kimlik No"

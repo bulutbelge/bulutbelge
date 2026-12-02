@@ -91,9 +91,14 @@ _WEB_LABEL_RE = re.compile(
     r"(?i)(?<![\w])Web\s*(?:Adresi|Sitesi)?\s*[:.]\s*"
     r"((?:https?://)?(?:www\.)?[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?:/\S*)?)"
 )
+# "Yalnız: Dört Bin Altı Yüz TL" (yazıyla tutar). Kelimenin kendisi aranır ("yalnızca" değil); yakalanan
+# metinden yalnızca yazıyla tutar sözcükleri alınır (`_yaziyla_tutar`), düz yazıdaki "yalnız" cümlesi değil.
 _YALNIZ_RE = re.compile(
-    r"(?i)(?<![\w])(?:Yaln[ıi]z|Yanl[ıi]z)\s*:?\s*([^\r\n]{4,140})"
+    r"(?i)(?<![\w])(?:Yaln[ıi]z|Yanl[ıi]z)(?![\w])\s*:?\s*([^\r\n]{4,140})"
 )
+_WRITTEN_CUR_END = re.compile(r"(?:tl|try|lira|lirası|kuruş|krş|kr|eur|euro|cent|usd|dolar|€|\$)$")
+_WRITTEN_NOT_NUM = {"tl", "try", "türk", "lirası", "lira", "kuruş", "krş", "kr", "eur", "euro", "cent", "usd",
+                    "dolar", "ve", "€", "$", "yalnız", "yanlız"}
 _WRITTEN_CURRENCY_ONLY = re.compile(
     r"(?i)(?:\b(?:TL|TRY|EUR|Euro|USD|Dolar|Kuru[şs]|Kr[şs]?|Cent|Türk\s+Liras[ıi])\b|€)"
 )
@@ -104,10 +109,6 @@ _WRITTEN_PURE_TOKEN = re.compile(
     r"^(?:yalnız|yanlız|sıfır|bir|iki|üç|dört|beş|altı|yedi|sekiz|dokuz|"
     r"on|yirmi|otuz|kırk|elli|altmış|yetmiş|seksen|doksan|yüz|bin|milyon|milyar|"
     r"tl|try|türk|lirası|lira|kuruş|krş|kr|eur|euro|cent|usd|dolar|ve|€|\$)+$"
-)
-_WRITTEN_AMT_HINT = re.compile(
-    r"(?i)(?:\b(?:TL|TRY|EUR|Euro|USD|Dolar|Kuru[şs]|Kr[şs]?|Türk\s+Liras[ıi])\b"
-    r"|(?:Sıfır|Bir|İki|Üç|Dört|Beş|Altı|Yedi|Sekiz|Dokuz|On|Yirmi|Otuz|Kırk|Elli|Altmış|Yetmiş|Seksen|Doksan|Yüz|Bin|Milyon))"
 )
 _SAYIN_RE = re.compile(r"(?im)^[^\S\r\n]*SAYIN\b\s*:?[^\S\r\n]*(.*)$")
 _BANK_TABLE_HDR = re.compile(r"(?i)\bBANKA(?:\s+ADI)?\b")
@@ -121,6 +122,39 @@ def _trim_span(text: str, start: int, end: int) -> tuple[int, int]:
     while end > start and text[end - 1].isspace():
         end -= 1
     return start, end
+
+
+def _yaziyla_tutar(text: str, start: int, end: int) -> tuple[int, int] | None:
+    """"Yalnız"dan sonraki yazıyla tutarın aralığı: baştan itibaren yalnızca tutar sözcükleri
+    ("DörtBin", "AltıYüz", "TL", "Kuruş"; "#" gibi süsler atlanır), tutar olmayan ilk sözcükte durur.
+
+    Kabul: en az bir sayı sözcüğü ve ya bir para birimi ya da satırın geri kalanının tamamı tutar
+    (en az iki sözcük). "yalnız iş süresince", "yalnız bir kişi erişebilir" tutar sayılmaz.
+    """
+    ilk = son = None
+    sayi = para = 0
+    adet = 0
+    for w in re.finditer(r"\S+", text[start:end]):
+        ham = w.group()
+        tok = ham.strip("#*:;,.()=-").replace("İ", "i").replace("I", "ı").lower()
+        if not tok:
+            continue
+        if not _WRITTEN_PURE_TOKEN.match(tok):
+            break
+        if ilk is None:
+            ilk = start + w.start()
+        son = start + w.end()
+        adet += 1
+        if tok not in _WRITTEN_NOT_NUM:
+            sayi += 1
+        if _WRITTEN_CUR_END.search(tok):
+            para += 1
+    if ilk is None or son is None or not sayi:
+        return None
+    kalan = text[son:end].strip(" \t#*:;,.()=-")
+    if not para and not (adet >= 2 and not kalan):
+        return None
+    return _trim_span(text, ilk, son)
 
 
 def _line_spans(text: str) -> list[tuple[int, int, str]]:
@@ -164,10 +198,10 @@ def find_efatura_text_findings(text: str, enabled: Callable[[str], bool]) -> lis
 
     if enabled("tutar"):
         for m in _YALNIZ_RE.finditer(text):
-            s, e = _trim_span(text, m.start(1), m.end(1))
-            val = text[s:e]
-            if e > s and _WRITTEN_AMT_HINT.search(val):
-                out.append(Finding("tutar", s, e, val, HIGH))
+            aralik = _yaziyla_tutar(text, m.start(1), m.end(1))
+            if aralik:
+                s, e = aralik
+                out.append(Finding("tutar", s, e, text[s:e], HIGH))
         if is_invoice:
             for ls, le, ln in _line_spans(text):
                 if le <= ls or not _WRITTEN_CURRENCY_ONLY.search(ln) or not _WRITTEN_NUM_WORD.search(ln):
@@ -244,6 +278,38 @@ _PROSE_NOISE = re.compile(
 )
 
 
+_UNVAN_BAGLAC = {"ve", "&", "-", "+"}
+_UNVAN_EN_COK_SOZCUK = 8
+# Unvan içinde noktayla biten kısaltmalar; bunların dışında ".", ",", ";" ile biten sözcük önceki cümlenin sonudur.
+_UNVAN_KISALTMA = {"san.", "tic.", "ltd.", "şti.", "sti.", "inş.", "ins.", "paz.", "müh.", "dan.", "end.",
+                   "koll.", "ith.", "ihr.", "hiz.", "elek.", "bilg.", "tur.", "taş.", "nak.", "gıda.", "teks."}
+
+
+def _unvan_obegi(line: str, m: re.Match) -> tuple[int, int] | None:
+    """Satırda sonekten (A.Ş., Ltd. Şti.) geriye doğru büyük harf ya da rakamla başlayan sözcükler
+    ("Örnek Yazılım San. ve Tic. A.Ş."); etiket (":" ile biten sözcük) ya da küçük harfle başlayan
+    sözcükte durur. Ad sözcüğü yoksa (yalnızca "A.Ş.") bulgu yok."""
+    bas = None
+    alinan = 0
+    for w in reversed(list(re.finditer(r"\S+", line[: m.start()]))):
+        t = w.group()
+        if t.endswith(":") or alinan >= _UNVAN_EN_COK_SOZCUK:
+            break
+        if t[-1] in ".,;!?" and t.lower() not in _UNVAN_KISALTMA:
+            break
+        govde = t.lstrip("(\"'“‘«")
+        if not govde:
+            break
+        if govde[0].isupper() or govde[0].isdigit():
+            bas = w.start() + len(t) - len(govde)
+            alinan += 1
+        elif govde.lower() in _UNVAN_BAGLAC:
+            continue
+        else:
+            break
+    return (bas, m.end()) if bas is not None else None
+
+
 def _find_unvan_text(text: str, is_invoice: bool) -> list[Finding]:
     out: list[Finding] = []
     lines = _line_spans(text)
@@ -282,6 +348,15 @@ def _find_unvan_text(text: str, is_invoice: bool) -> list[Finding]:
     # 2. Kurumsal unvan sonekleri (A.Ş., LTD. ŞTİ., ANONİM ŞİRKETİ...)
     for idx, (ls, le, ln) in enumerate(lines):
         if not ln or _HEADER_STOP.match(ln):
+            continue
+        if not is_invoice:
+            # Fatura dışı metinde unvan çoğu zaman bir cümlenin içindedir (risk ve sözleşme kayıtları, e-posta):
+            # satırın tamamı değil, yalnızca sonekle biten ad öbeği alınır.
+            for m in _CORP_SUFFIX.finditer(ln):
+                obek = _unvan_obegi(ln, m)
+                if obek:
+                    s, e = ls + obek[0], ls + obek[1]
+                    out.append(Finding("kurum_unvani", s, e, text[s:e], HIGH))
             continue
         if _CORP_SUFFIX.search(ln) or (_CORP_PARTIAL_END.search(ln) and idx + 1 < len(lines) and _CORP_CONT_LINE.match(lines[idx + 1][2])):
             # Başlangıçta etiket ("Ünvan:") varsa etiket kısmını atla.

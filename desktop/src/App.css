@@ -8107,6 +8107,10 @@ mark.hl {
   color: var(--ok);
 }
 
+.studio-recent-meta-row > b.warn {
+  color: var(--err);
+}
+
 .studio-recent-types-sec {
   display: grid;
   gap: 6px;

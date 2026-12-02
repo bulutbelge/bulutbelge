@@ -78,6 +78,7 @@ FIELDS = (
     "uygulama",
     "kayit",
     "alan",
+    "profile_id",
     "prev",
     "hash",
 )
@@ -380,6 +381,7 @@ class AuditLog:
         target_sha256: str | None = None,
         counts: dict[str, int] | None = None,
         profile: str | None = None,
+        profile_id: str | None = None,
         agent: str | None = None,
         error: str | None = None,
         purpose: str | None = None,
@@ -438,6 +440,10 @@ class AuditLog:
                     record["alan"] = _opt_str(alan, 60)
                 if paket:
                     record["paket"] = _opt_str(paket, 80)
+                if profile_id:
+                    # Kural takımının kimliği: `profile` işlem anındaki adı taşır, ad sonradan değişebilir;
+                    # kimlik değişmez. Verilmezse kayda girmez (eski kayıtlar ve masaüstü biçimi aynen kalır).
+                    record["profile_id"] = _opt_str(profile_id, 60)
                 record["hash"] = record_hash(record)
                 if self._mac_key:
                     record["mac"] = record_mac(record, self._mac_key)

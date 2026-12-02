@@ -240,3 +240,15 @@ def test_csv_legit_values_unchanged(tmp_path):
     assert row["agent"] == "claude-code" and row["profile"] == "Varsayılan"
     assert row["source"] == "D:/Arsiv/Fatura.xml" and row["counts"] == "tc_kimlik=2"
     assert row["seq"] == str(rec["seq"]) and row["at"] == rec["at"] and row["hash"] == rec["hash"]
+
+
+def test_profile_id_istege_bagli_ve_zincire_dahil(tmp_path):
+    """Kural takımı kimliği (`profile_id`) verilince kayda girer ve özete dahildir; verilmezse kayıt eski biçimdedir."""
+    log = _log(tmp_path)
+    eski = log.append("maskeleme", caller="kullanici", result="basarili", profile="Müşteriye")
+    yeni = log.append("maskeleme", caller="kullanici", result="basarili", profile="Müşteriye", profile_id="musteri")
+    assert "profile_id" not in eski
+    assert yeni["profile_id"] == "musteri" and yeni["profile"] == "Müşteriye"
+    assert log.verify().ok
+    satirlar = to_csv(log.records()).splitlines()
+    assert "profile_id" in satirlar[0].split(";") and "musteri" in satirlar[-1]

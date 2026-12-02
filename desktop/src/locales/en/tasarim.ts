@@ -126,6 +126,7 @@ export default {
   "İşlem Zamanı": "Time of operation",
   "Durum": "Status",
   "Doğrulandı · Üstveri temiz": "Verified · Metadata clean",
+  "3. Kopya Kaydedildi": "3. Copy Saved",
   "Çıkarılan Sayfa": "Removed pages",
   "{n} sayfa çıkarıldı": "{n} {n:page|pages} removed",
   "GİZLENEN BİLGİ TÜRLERİ": "MASKED DATA TYPES",
