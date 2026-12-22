@@ -15,17 +15,18 @@ from __future__ import annotations
 import os
 import re
 import tempfile
-import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import pymupdf
 
 from .detect import HIGH, MEDIUM, Finding, detect
-from .jsonmetin import anahtar, SOYAD_YAYMA, buyuk_harfli, soyad_kaynaklari, sozcuk_deseni
+from .jsonmetin import anahtar, SOYAD_YAYMA, buyuk_harfli, soyad_kaynaklari, sozcuk_deseni, yayma_kaynagi
+from .kacak import _normalize, kalan_turler  # noqa: F401  (office, udf, textdoc, eposta buradan alır)
 from .blur import blur_png
 from .image import ImageError, image_to_doc, is_image, metadata_warnings, save_doc_as_image
 from .faces import face_remains, find_faces
+from .kart_alanlari import Kutu, _kart_mi, kart_alanlari
 from .names import name_hints
 from .visual_pii import find_barcodes_qr, find_visual_mrz, find_visual_plates, find_visual_stamps
 from .ocr import SCAN_DPI, ocr_available, ocr_textpage
@@ -445,6 +446,169 @@ def _gorsel_satir_bulgulari(
     return out
 
 
+def _kart_satirlari(page: pymupdf.Page, text: str, boxes: list[pymupdf.Rect | None]) -> tuple[list[str], list[Kutu], list[int]]:
+    """Sayfa metnini satırlara böler: satır metinleri, sayfaya göre normalleştirilmiş kutular, metindeki başlangıçlar."""
+    w, h = max(page.rect.width, 1.0), max(page.rect.height, 1.0)
+    satirlar: list[str] = []
+    kutular: list[Kutu] = []
+    baslar: list[int] = []
+    i, n = 0, len(text)
+    while i < n:
+        j = text.find("\n", i)
+        j = n if j < 0 else j
+        rs = [b for b in boxes[i:j] if b is not None]
+        if text[i:j].strip() and rs:
+            u = pymupdf.Rect(rs[0])
+            for b in rs[1:]:
+                u |= b
+            satirlar.append(text[i:j])
+            kutular.append(Kutu((u.x0 - page.rect.x0) / w, (u.y0 - page.rect.y0) / h, u.width / w, u.height / h))
+            baslar.append(i)
+        i = j + 1
+    return satirlar, kutular, baslar
+
+
+def _kart_alani_bulgulari(
+    page_no: int, page: pymupdf.Page, text: str, boxes: list, findings: list[PdfFinding], rules: Rules
+) -> list[PdfFinding]:
+    """Kimlik kartı gibi görsellerde etiketin altındaki değer (ad, soyad, doğum tarihi; bkz. kart_alanlari).
+
+    Kartta değer etiketin altındaki satırdadır; metin sırasında araya başka etiketler girer ve etiketli
+    kurallar yakalamaz. Satır kutularıyla etiketin hemen altındaki, aynı sütundaki satır değer sayılır.
+    """
+    satirlar, kutular, baslar = _kart_satirlari(page, text, boxes)
+    if not satirlar:
+        return []
+    dolu = [(f.finding.start, f.finding.end) for f in findings if f.page == page_no and f.kind == "metin" and f.finding.start >= 0]
+    out: list[PdfFinding] = []
+    for b in kart_alanlari(satirlar, kutular):
+        if b.tur not in rules.types or not rules.types[b.tur].enabled:
+            continue
+        s, e = baslar[b.satir] + b.bas, baslar[b.satir] + b.son
+        if any(a < e and s < z for a, z in dolu):
+            continue
+        rects = _span_rects(boxes, s, e)
+        if not rects:
+            continue
+        dolu.append((s, e))
+        f = Finding(b.tur, s, e, text[s:e], HIGH, "kart alanı")
+        out.append(PdfFinding(id=f"p{page_no}:{s}:{e}", page=page_no, finding=f, rects=rects, replacement=rules.replacement_for(f)))
+    return out
+
+
+def _metin_puani(page: pymupdf.Page, text: str, boxes: list, rules: Rules, hints) -> int:
+    """Bir OCR sonucunun bulgu sayısı (etiketli kurallar + kart adımı); iki OCR geçişini karşılaştırmak için."""
+    sayi = len(detect(text, rules, hints))
+    satirlar, kutular, _ = _kart_satirlari(page, text, boxes)
+    return sayi + (len(kart_alanlari(satirlar, kutular)) if satirlar else 0)
+
+
+_RAPID: object = None  # RapidOCR motoru: None = henüz denenmedi, False = kurulu değil
+# Latin tanıma modelinin dosya yolu (masaüstü motoru bildirir). Yoksa RapidOCR paketle gelen Çince+İngilizce modeli
+# kullanır; o model ç, ğ, ı, İ, ö, ş tanımaz (karar: docs/kararlar/2026-12-10-kart-ocr-rapidocr.md).
+RAPIDOCR_REC_ENV = "BULUTBELGE_RAPIDOCR_REC"
+
+
+def _rapidocr():
+    """İsteğe bağlı RapidOCR (Apache-2.0, modeller pakette, ağ kullanmaz); kurulu değilse None.
+
+    Kimlik kartının renkli güvenlik deseninde Tesseract'ın okuyamadığı değerleri okur (karar:
+    docs/kararlar/2026-12-10-kart-ocr-rapidocr.md). Masaüstü paketinde gelir (Intel Mac hariç); sunucuda ve
+    kurulu olmayan ortamlarda motor yalnızca Tesseract'la çalışır.
+
+    ONNX Runtime'ın telemetrisi ilk oturum açılmadan kapatılır (resmî Windows derlemesi varsayılan olarak
+    Windows tanılama kanalına, ETW, olay yazar). Kapatılamazsa RapidOCR kullanılmaz: şüphede reddet.
+
+    Tanıma modeli `BULUTBELGE_RAPIDOCR_REC` ile verilen Latin modelidir (PP-OCRv5; Türkçe harflerin hepsi
+    sözlüğünde, sözcük arası boşluğu korur). Değişken yoksa ya da dosya yoksa RapidOCR'ın kendi modeli kullanılır.
+    """
+    global _RAPID
+    if _RAPID is None:
+        try:
+            import onnxruntime
+
+            onnxruntime.disable_telemetry_events()
+            from rapidocr_onnxruntime import RapidOCR
+
+            rec = os.environ.get(RAPIDOCR_REC_ENV)
+            _RAPID = RapidOCR(rec_model_path=rec) if rec and Path(rec).is_file() else RapidOCR()
+        except Exception:  # noqa: BLE001  kurulu değil, yüklenemedi ya da telemetri kapatılamadı
+            _RAPID = False
+    return _RAPID or None
+
+
+def _rapid_metin(page: pymupdf.Page) -> tuple[str, list[pymupdf.Rect | None]] | None:
+    """Sayfa görselini RapidOCR ile okur: _page_text biçiminde metin ve karakter kutuları.
+
+    RapidOCR satır kutusu verir; karakter kutuları satır kutusu karakter sayısına bölünerek yaklaşık çıkarılır
+    (kart değerleri satırın tamamıdır). Kutular sayfa koordinatındadır.
+    """
+    motor = _rapidocr()
+    if motor is None:
+        return None
+    import numpy as np
+
+    pix = page.get_pixmap(dpi=72, colorspace=pymupdf.csRGB, alpha=False)
+    img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)[:, :, :3]
+    sonuc, _ = motor(np.ascontiguousarray(img))
+    sx, sy = page.rect.width / max(pix.width, 1), page.rect.height / max(pix.height, 1)
+    satirlar = []
+    for kutu, metin, _guven in sonuc or []:
+        xs = [q[0] for q in kutu]
+        ys = [q[1] for q in kutu]
+        if metin.strip():
+            satirlar.append((min(ys), min(xs), max(xs), max(ys), metin))
+    chars: list[str] = []
+    boxes: list[pymupdf.Rect | None] = []
+    for y0, x0, x1, y1, metin in sorted(satirlar):
+        adim = (x1 - x0) / max(len(metin), 1)
+        for k, c in enumerate(metin):
+            chars.append(" " if c.isspace() else c)
+            boxes.append(pymupdf.Rect(page.rect.x0 + (x0 + k * adim) * sx, page.rect.y0 + y0 * sy,
+                                      page.rect.x0 + (x0 + (k + 1) * adim) * sx, page.rect.y0 + y1 * sy))
+        chars.append("\n")
+        boxes.append(None)
+    return "".join(chars), boxes
+
+
+def _kart_ikinci_ocr(page: pymupdf.Page, text: str, boxes: list, rules: Rules, hints) -> tuple[str, list]:
+    """Kimlik kartı fotoğrafında ikinci OCR geçişi: renkli güvenlik deseni açılsın diye en büyük renk kanalı.
+
+    Kartın zeminindeki renkli desen Tesseract'ın sayfa düzeni çıkarımını bozar, değerlerin bulunduğu bölge
+    hiç okunmaz. Siyah yazı her kanalda koyudur, renkli desen en az bir kanalda açıktır; kanalların en büyüğü
+    alınınca desen açılır, yazı kalır. Görsel aynı boyutta okunur, koordinatlar değişmez. RapidOCR kuruluysa
+    üçüncü okuma olarak o da denenir. Daha çok bulgu veren okumanın metni döner.
+    """
+    satirlar, _, _ = _kart_satirlari(page, text, boxes)
+    if not satirlar or not _kart_mi(satirlar):
+        return text, boxes
+    try:
+        import numpy as np
+
+        pix = page.get_pixmap(dpi=72, colorspace=pymupdf.csRGB, alpha=False)
+        if pix.n < 3:
+            return text, boxes
+        rgb = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+        enb = np.ascontiguousarray(rgb.max(axis=2))
+        gri = pymupdf.Pixmap(pymupdf.csGRAY, pix.width, pix.height, enb.tobytes(), False)
+        ikinci = pymupdf.open()
+        sayfa2 = ikinci.new_page(width=page.rect.width, height=page.rect.height)
+        sayfa2.insert_image(sayfa2.rect, pixmap=gri)
+        text2, boxes2 = _page_text(sayfa2, ocr_textpage(sayfa2, True))
+        boxes2 = [None if b is None else b + (page.rect.x0, page.rect.y0, page.rect.x0, page.rect.y0) for b in boxes2]
+    except Exception:  # noqa: BLE001  ikinci geçiş yalnızca iyileştirmedir
+        text2, boxes2 = text, boxes
+    adaylar = [(text, boxes), (text2, boxes2)]
+    try:
+        if (r := _rapid_metin(page)) is not None:
+            adaylar.append(r)
+    except Exception:  # noqa: BLE001  isteğe bağlı OCR yalnızca iyileştirmedir
+        pass
+    # En çok bulgu veren okuma; eşitlikte önceki (Tesseract ilk geçiş) kalır.
+    puanlar = [_metin_puani(page, t, b, rules, hints) for t, b in adaylar]
+    return adaylar[puanlar.index(max(puanlar))]
+
+
 def _uncovered_image_rects(page: pymupdf.Page, vector_boxes: list[pymupdf.Rect | None]) -> list[pymupdf.Rect]:
     """Metin katmanı olsa bile üzerinde yeterli vektör karakteri bulunmayan büyük görselleri bulur (karma PDF)."""
     page_area = max(page.rect.get_area(), 1.0)
@@ -644,7 +808,7 @@ def _yay(sayfalar: list[tuple[int, str, list]], findings: list[PdfFinding], rule
                 if not rects:
                     continue
                 araliklar.append((s, e))
-                yeni = Finding(f0.finding.type, s, e, text[s:e], f0.finding.confidence, "yayma")
+                yeni = Finding(f0.finding.type, s, e, text[s:e], f0.finding.confidence, yayma_kaynagi(f0.finding))
                 out.append(
                     PdfFinding(
                         id=f"p{sayfa}:{s}:{e}",
@@ -801,6 +965,8 @@ def _scan_doc(doc: pymupdf.Document, rules: Rules, previews: bool = False, image
             tp = ocr_textpage(page, image)
             findings[:] = _yazi_plakalarini_ele(findings, index, page.get_text("words", textpage=tp))
             text, boxes = _page_text(page, tp)
+            if image:
+                text, boxes = _kart_ikinci_ocr(page, text, boxes, rules, hints)
             ocr_pages.append(index + 1)
             # Etiketsiz renkli kaşe/imza lekesi; etiketli arama aşağıda yine çalışır.
             stamps = []
@@ -843,6 +1009,7 @@ def _scan_doc(doc: pymupdf.Document, rules: Rules, previews: bool = False, image
                 )
             )
         findings.extend(_gorsel_satir_bulgulari(index + 1, text, boxes, findings, rules, hints, index == 0))
+        findings.extend(_kart_alani_bulgulari(index + 1, page, text, boxes, findings, rules))
         findings.extend(_tablo_sutun_bulgulari(index + 1, text, boxes, findings, rules))
     if ocr_pages:
         warnings.append(
@@ -977,47 +1144,6 @@ def count_types(counts: dict[str, int], types) -> None:
     """Tür bazında bulgu sayısı (değer değil); işlem günlüğüne girer."""
     for t in types:
         counts[t] = counts.get(t, 0) + 1
-
-
-def _normalize(s: str) -> str:
-    """Kaçak denetimi anahtarı (bütün biçimler bunu kullanır): boşluk ve noktalama atılır, büyük/küçük harf
-    Türkçeye uygun eşlenir (bağımsız inceleme bulgu 20). "YILMAZ", "Yılmaz" ve "yilmaz" aynı anahtara iner
-    ("I".casefold() = "i" ama "ı".casefold() = "ı"; "İ".casefold() = "i" + birleşik nokta). Telefon ya da kimlik
-    numarası noktalı, tireli, parantezli yazılsa da eşleşir. Eşleşme fazlalaşırsa yazma reddedilir (şüphede reddet).
-    """
-    t = "".join(c for c in s if not c.isspace()).casefold().replace("\u0307", "").replace("ı", "i")
-    return "".join(c for c in t if not unicodedata.category(c).startswith("P"))
-
-
-def kalan_turler(must_be_gone: dict[str, str], ham: str) -> list[str]:
-    """Kaçak denetimi: `_normalize` edilmiş değerlerden çıktı metninde (`ham`) hâlâ okunanların türleri.
-
-    Değerin karakterleri arasında boşluk, satır sonu ya da noktalama bulunabilir ("0532 111 22 33", bölünmüş
-    Word parçası), ama değer başka bir sözcüğün ya da sayının içinde geçiyorsa kaçak sayılmaz. Bütün metni
-    birleştirip alt dize aramak, kısa bir değeri (üç harfli banka kısaltması, kod) komşu sözcüklerin
-    birleşmesinden "buluyor" ve dosyayı yanlışlıkla reddediyordu (28 Kasım personel belgeleri denemesi).
-    """
-    duz = _normalize(ham)
-    katli = ham.casefold().replace("\u0307", "").replace("ı", "i")
-    parcalar: set[str] | None = None
-    out = []
-    for v, tur in must_be_gone.items():
-        # 3 karakterden kısa değer (OCR'ın "tutar" sandığı "10" gibi) her yerde rastlantıyla geçer ve tek başına
-        # bir şey açığa çıkarmaz; bulunduğu yerde maskelenir ama kaçak denetimine girmez (textdoc._yay ile aynı sınır).
-        if len(v) < 3 or v not in duz:
-            continue
-        if len(v) <= 4:
-            # Çok kısa değer ("0,00" -> "000") ayraçlı aramada tablodaki komşu sayılardan rastlantıyla
-            # oluşur; boşlukla ayrılmış bir parçanın tamamı olarak geçiyorsa kaçaktır.
-            if parcalar is None:
-                parcalar = {_normalize(p) for p in ham.split()}
-            if v in parcalar:
-                out.append(tur)
-            continue
-        desen = r"(?<![^\W_])" + r"[\W_]*".join(re.escape(c) for c in v) + r"(?![^\W_])"
-        if re.search(desen, katli):
-            out.append(tur)
-    return out
 
 
 _HELV_SPAN = 1.378  # helv için arama kutusu yüksekliği / yazı boyutu

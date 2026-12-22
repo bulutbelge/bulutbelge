@@ -168,6 +168,12 @@ def sozcuk_deseni(deger: str) -> str | None:
 SOYAD_YAYMA = "soyad yayma"
 
 
+def yayma_kaynagi(f) -> str:
+    """Yayılan geçişin kaynağı: "yayma"; özel kalıpta kalıbın adı, çünkü yöntem ve etiket ada göre seçilir
+    (rules.method_for, rules.replacement_for; PDF'te maskeleme anında yeniden sorulur)."""
+    return f.source if f.type == "ozel_kalip" and f.source else "yayma"
+
+
 def soyad_kaynaklari(bulgular: list) -> list:
     """(soyad, kaynak bulgu): en az iki sözcüklü kişi adlarının en az 4 harfli soyadı (son sözcük).
 

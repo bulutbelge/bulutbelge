@@ -11,6 +11,10 @@ parolalı kasada tutulur, maskeli belgeye ya da başka bir dosyaya yazılmaz.
 Tablo biçimi (kasada JSON):
     {"kisi_adi": {"next": 4, "values": {"ayşe yılmaz": [3, "Ayşe Yılmaz"]}}, ...}
 
+Anahtar (`_norm`) kalıcı biçimdir, değişmez. Değer aranırken I/ı ve İ/i farkı da gözetilmez (`_esles`): "Yılmaz"
+ile "YILMAZ" aynı girişi bulur. Bu kuraldan önce yazılmış tabloda iki yazılış ayrı numara almış olabilir; yeni
+belgelerde küçük numara kullanılır, öteki giriş eski belgeler geri çevrilebilsin diye olduğu gibi durur.
+
 Belge başına kapsam (belge_basina=True): aynı değer her belgede yeni bir numara
 alır; numaralar kasada tek sayaçtan gelir, böylece "Kişi-7" yine tek bir değere
 döner. Belgeler arası bağlanabilirlik azalır, ama takma ad yine anonimleştirme
@@ -59,33 +63,65 @@ def _norm(type_: str, value: str) -> str:
     return re.sub(r"\s+", " ", value).strip().casefold()
 
 
+def _esles(key: str) -> str:
+    """Kayıtlı anahtarın (`_norm`) karşılaştırma biçimi: "ayşe yılmaz" ve "ayşe yilmaz" ("AYŞE YILMAZ") eştir.
+
+    "I".casefold() = "i" ama "ı".casefold() = "ı"; "İ".casefold() = "i" + birleşik nokta (kacak._normalize ile aynı).
+    """
+    return key.replace("\u0307", "").replace("ı", "i")
+
+
+def bul(values: dict[str, list], key: str) -> str | None:
+    """`key` ile eş girişin tablodaki anahtarı; birden çoksa en küçük numaralı olan, yoksa None."""
+    aranan = _esles(key)
+    return min((k for k in values if _esles(k) == aranan), key=lambda k: values[k][0], default=None)
+
+
 class Pseudonyms:
     def __init__(self, table: dict[str, Any] | None = None, belge_basina: bool = False) -> None:
         self.table: dict[str, Any] = copy.deepcopy(table) if table else {}
         self.changed = False
         self.belge_basina = belge_basina
         self._belge: dict[tuple[str, str], int] = {}  # bu belgede verilen numaralar
+        self._dizin: dict[str, dict[str, str]] = {}  # tür → karşılaştırma biçimi → tablodaki anahtar
+
+    def _bul(self, type_: str, key: str) -> str | None:
+        """`bul` ile aynı sonuç; her bulguda bütün tabloyu gezmemek için dizinden."""
+        dizin = self._dizin.get(type_)
+        if dizin is None:
+            values = self.table.get(type_, {}).get("values", {})
+            dizin = self._dizin[type_] = {}
+            for k in sorted(values, key=lambda k: values[k][0]):
+                dizin.setdefault(_esles(k), k)
+        return dizin.get(_esles(key))
+
+    def _ekle(self, type_: str, key: str, n: int, value: str) -> None:
+        self._bul(type_, key)  # dizin girişten önce kurulmuş olsun
+        self.table[type_]["values"][key] = [n, value]
+        self._dizin[type_].setdefault(_esles(key), key)
 
     def label(self, type_: str, value: str) -> str:
         entry = self.table.setdefault(type_, {"next": 1, "values": {}})
         key = _norm(type_, value)
+        kayitli = self._bul(type_, key)
         if self.belge_basina:
-            n = self._belge.get((type_, key))
+            n = self._belge.get((type_, _esles(key)))
             if n is None:
                 n = entry["next"]
                 entry["next"] += 1
-                if key in entry["values"]:
+                if kayitli is not None:
                     entry.setdefault("extra", []).append([n, value.strip()])
                 else:
-                    entry["values"][key] = [n, value.strip()]
-                self._belge[(type_, key)] = n
+                    self._ekle(type_, key, n, value.strip())
+                self._belge[(type_, _esles(key))] = n
                 self.changed = True
             return f"{PREFIX.get(type_, 'Değer')}-{n}"
-        if key not in entry["values"]:
-            entry["values"][key] = [entry["next"], value.strip()]
+        if kayitli is None:
+            kayitli = key
+            self._ekle(type_, key, entry["next"], value.strip())
             entry["next"] += 1
             self.changed = True
-        return f"{PREFIX.get(type_, 'Değer')}-{entry['values'][key][0]}"
+        return f"{PREFIX.get(type_, 'Değer')}-{entry['values'][kayitli][0]}"
 
     def lookup(self, label: str) -> dict[str, str] | None:
         """"Kişi-3" → {"type": "kisi_adi", "value": "Ayşe Yılmaz"}; yoksa None."""

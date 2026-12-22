@@ -101,3 +101,38 @@ def test_scan_in_guide_and_help(capsys):
     out = capsys.readouterr().out
     assert "bulunan" in out and "Çıkış kodları:" in out and "ornek_" in out
     assert "scan" in kilavuz.guide_prompt()
+
+
+def test_folders_call_is_logged_as_agent(doc):
+    allow(doc.parent)
+    n = len(log_lines())
+    code, out, err = run_cli("folders", "--json")
+    assert code == 0 and json.loads(out)["folders"] == [str(doc.parent)], err
+    (rec,) = log_lines()[n:]
+    assert (rec["op"], rec["caller"], rec["agent"], rec["result"]) == ("okuma", "ajan", "ajan", "basarili")
+
+
+def test_relative_path_still_works_from_shell_and_folder_is_usage_error(doc, monkeypatch):
+    allow(doc.parent)
+    (doc.parent / "alt").mkdir()
+    monkeypatch.chdir(doc.parent)
+    assert run_cli("scan", doc.name)[0] == 0
+    code, out, err = run_cli("scan", "alt")
+    assert code == cli.EXIT_USAGE and out == "" and "klasör" in err
+
+
+def test_read_part_options_and_unchanged_default(doc):
+    allow(doc.parent)
+    code, whole, err = run_cli("read", str(doc))
+    assert code == 0 and "Parça:" not in whole, err
+    data = json.loads(run_cli("read", str(doc), "--json")[1])
+    assert list(data) == [a for a, _, _ in cli.JSON_OUTPUTS["read"]]
+    total = len(data["text"])
+    assert data["parca"] == {"offset": 0, "son": total, "toplam": total, "sonraki_offset": None}
+    first = json.loads(run_cli("read", str(doc), "--en-cok", "30", "--json")[1])
+    nxt = first["parca"]["sonraki_offset"]
+    code, out, _ = run_cli("read", str(doc), "--baslangic", str(nxt))
+    assert code == 0 and f"Parça: karakter {nxt}–{total} / {total}\n" in out
+    assert first["text"] + data["text"][nxt:] == data["text"] and out.startswith(data["text"][nxt:].rstrip("\n"))
+    for bad in (("--baslangic", "-1"), ("--en-cok", "0"), ("--baslangic", str(total))):
+        assert run_cli("read", str(doc), *bad)[0] == cli.EXIT_USAGE

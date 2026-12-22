@@ -12,6 +12,12 @@ interface AgentSettings {
   profile: string | null;
 }
 
+interface AgentGuide {
+  prompt: string;
+  mcp: { json: string };
+  read_deny: { json: string; count: number; skipped: string[] };
+}
+
 /**
  * Ajan erişimi: yapay zekâ ajanının komut satırıyla hangi klasörlerde çalışabileceği. Ajan okuma
  * sonucunu yalnızca maskeli görür; yazma ayrıca açılmadıkça yapılmaz ve her zaman yeni dosyaya yazar. Değişiklik
@@ -21,11 +27,24 @@ export function AgentPanel({ profiles, vaultExists }: { profiles: Profile[]; vau
   const t = useT();
   const [cfg, setCfg] = useState<AgentSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"guide" | "mcp" | "deny" | null>(null);
+  const [deny, setDeny] = useState<AgentGuide["read_deny"] | null>(null);
 
   useEffect(() => {
     engineCall<AgentSettings>("agent.get").then(setCfg).catch((e) => setError(String(e)));
   }, []);
+
+  // Okuma yasağı kaydedilmiş klasör listesinden üretilir; liste her kaydedildiğinde yenilenir.
+  useEffect(() => {
+    if (!cfg) return;
+    let current = true;
+    engineCall<AgentGuide>("agent.guide")
+      .then((g) => current && setDeny(g.read_deny))
+      .catch((e) => current && setError(String(e)));
+    return () => {
+      current = false;
+    };
+  }, [cfg]);
 
   async function update(patch: Partial<AgentSettings>) {
     if (!cfg) return;
@@ -42,13 +61,14 @@ export function AgentPanel({ profiles, vaultExists }: { profiles: Profile[]; vau
     if (typeof path === "string" && cfg && !cfg.folders.includes(path)) update({ folders: [...cfg.folders, path] });
   }
 
-  async function copyGuide() {
+  async function copy(what: "guide" | "mcp" | "deny") {
     try {
-      const { prompt } = await engineCall<{ prompt: string }>("agent.guide");
-      await navigator.clipboard.writeText(prompt);
-      setCopied(true);
+      const guide = await engineCall<AgentGuide>("agent.guide");
+      if (what === "deny" && !guide.read_deny.count) return setDeny(guide.read_deny);
+      await navigator.clipboard.writeText({ guide: guide.prompt, mcp: guide.mcp.json, deny: guide.read_deny.json }[what]);
+      setCopied(what);
       setError(null);
-      setTimeout(() => setCopied(false), 3000);
+      setTimeout(() => setCopied(null), 3000);
     } catch (e) {
       setError(String(e));
     }
@@ -105,7 +125,7 @@ export function AgentPanel({ profiles, vaultExists }: { profiles: Profile[]; vau
       <label className="agent-row">
         <span>
           <b>{t("Ajanın kural takımı")}</b>
-          <small>{t("Ajan komutta başka bir takım seçmezse bu kullanılır.")}</small>
+          <small>{t("Üst sınırdır: ajan yalnızca bu takımı ya da daha sıkısını kullanabilir.")}</small>
         </span>
         <select value={cfg.profile ?? ""} onChange={(e) => update({ profile: e.target.value || null })}>
           <option value="">{t("Şu an kullanılan")}</option>
@@ -117,15 +137,47 @@ export function AgentPanel({ profiles, vaultExists }: { profiles: Profile[]; vau
         </select>
       </label>
       <div className="agent-row">
-        <button className="btn small" onClick={copyGuide}>
+        <button className="btn small" onClick={() => copy("guide")}>
           <Icon name="copy" size={14} /> {t("Ajan yönergesini kopyala")}
         </button>
         <span>
           <small>
-            {copied
+            {copied === "guide"
               ? t("Kopyalandı. Ajanın talimat dosyasına (CLAUDE.md, AGENTS.md) yapıştırın.")
               : t("Ajana BulutBelge'yi nasıl kullanacağını anlatan hazır metni panoya alır.")}
           </small>
+        </span>
+      </div>
+      <div className="agent-row">
+        <button className="btn small" onClick={() => copy("mcp")}>
+          <Icon name="copy" size={14} /> {t("MCP ayarını kopyala")}
+        </button>
+        <span>
+          <small>
+            {copied === "mcp"
+              ? t("Kopyalandı. Ajan aracının MCP ayar dosyasına (ör. .cursor/mcp.json) ekleyin.")
+              : t("Ajan aracının BulutBelge'yi yerel MCP sunucusu olarak başlatması için hazır ayarı (JSON) panoya alır.")}
+          </small>
+        </span>
+      </div>
+      <div className="agent-row">
+        <button className="btn small" onClick={() => copy("deny")} disabled={!deny?.count}>
+          <Icon name="copy" size={14} /> {t("Okuma yasağını kopyala")}
+        </button>
+        <span>
+          <small>
+            {copied === "deny"
+              ? t("Kopyalandı. ~/.claude/settings.json dosyasındaki permissions.deny listesine ekleyin; dosyanın yerine yapıştırmayın.")
+              : t("Claude Code için: izinli klasörlerde alışılmış okuma yollarını kapatan metni panoya alır. ~/.claude/settings.json dosyasındaki permissions.deny listesine eklenir, dosyanın yerine yapıştırılmaz. Klasör listesi değişince yeniden kopyalayın.")}
+          </small>
+          <small>{t("O klasörlerde düzenlemeyi de kapatır. Tam engel değildir: betikle okumayı kapatmaz.")}</small>
+          {deny && deny.skipped.length > 0 && (
+            <small>
+              {t("{n} klasör için satır üretilemedi (ağ yolu ya da yolda * ? [ ] ! gibi özel karakter); bu klasörlerde doğrudan okuma açık kalır.", {
+                n: deny.skipped.length,
+              })}
+            </small>
+          )}
         </span>
       </div>
       <p className="hint">

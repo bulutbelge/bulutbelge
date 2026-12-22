@@ -130,6 +130,9 @@ jobs:
             python desktop/engine/macos_intel_derle.py --onbellek ~/.cache/bb-intel --kur
           else
             python -m pip install --no-cache-dir --require-hashes -r desktop/engine/requirements.lock $ek
+            # Kimlik kartı için ikinci OCR (RapidOCR). --no-deps: opencv-python bağımlılığı headless'ı ezmesin.
+            # Intel'de onnxruntime yok, RapidOCR kurulmaz (docs/kararlar/2026-12-10-kart-ocr-rapidocr.md).
+            python -m pip install --no-cache-dir --no-deps --require-hashes -r desktop/engine/requirements-rapidocr.lock
           fi
           python -m pip install --no-cache-dir --no-deps --no-build-isolation ./core ./desktop/engine
           if [ "$INTEL" = "true" ]; then
@@ -139,7 +142,10 @@ jobs:
             [ -z "$kalan" ] || { echo "Beklenmeyen bağımlılık sorunu"; exit 1; }
             python -c "import pymupdf, cryptography"
           else
-            python -m pip check
+            # RapidOCR'ın bilinçli kurulmayan bağımlılıkları (requirements-rapidocr.lock başlığı) dışında sorun olmamalı.
+            out=$(python -m pip check || true); echo "$out"
+            kalan=$(echo "$out" | grep -v -E "^rapidocr-onnxruntime [0-9.]+ requires (opencv-python|six|tqdm), which is not installed|^No broken requirements" || true)
+            [ -z "$kalan" ] || { echo "Beklenmeyen bağımlılık sorunu"; exit 1; }
           fi
       # OpenCV FFmpeg'siz derlenir (GPL kodekleri pakete girmesin); ilk koşu uzun sürer, sonra önbellekten gelir.
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0

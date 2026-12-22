@@ -270,10 +270,12 @@ def veri_turleri_belgesi() -> str:
 
 # ---------- Man sayfası ----------
 
-def _roff(metin: str) -> str:
-    """Düz metni groff için kaçışlar (ters bölü, tire, satır başı nokta/kesme)."""
+def _roff(metin: str, kod: bool = False) -> str:
+    """Düz metni groff için kaçışlar (ters bölü, tire, satır başı nokta/kesme). `kod`: Markdown işaretleri silinmez."""
     cikti = []
-    for satir in metin.replace("**", "").replace("`", "").split("\n"):
+    if not kod:
+        metin = metin.replace("**", "").replace("`", "")
+    for satir in metin.split("\n"):
         satir = satir.replace("\\", "\\e").replace("-", "\\-")
         if satir[:1] in (".", "'"):
             satir = "\\&" + satir
@@ -300,7 +302,7 @@ def _kilavuz_roff(satirlar: list[str]) -> list[str]:
             cikti.append(".fi" if kod else ".nf")
             kod = not kod
         elif kod:
-            cikti.append(_roff(s))
+            cikti.append(_roff(s, kod=True))
         elif s.startswith("### "):
             cikti.append(".SS " + _roff(s[4:]))
         elif s.startswith("- "):

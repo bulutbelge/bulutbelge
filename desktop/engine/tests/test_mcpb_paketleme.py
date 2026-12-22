@@ -62,11 +62,15 @@ def test_mcpb_paketi_uretilir_acilir_ve_mcp_olarak_yanit_verir(tmp_path):
     assert mani["server"] == {
         "type": "binary",
         "entry_point": "server/bulutbelge-engine",
-        "mcp_config": {"command": "${__dirname}/server/bulutbelge-engine", "args": ["mcp"], "env": {}},
+        "mcp_config": {"command": "${__dirname}/server/bulutbelge-engine", "args": ["mcp", "--klasor", "${user_config.klasorler}"], "env": {}},
     }
+    # Uygulama kurulu değilken taranabilecek klasörler (sınırlı kip); seçmek zorunlu değildir.
+    ayar = mani["user_config"]["klasorler"]
+    assert (ayar["type"], ayar["multiple"], ayar["required"]) == ("directory", True, False)
+    assert "kurulu değilken" in ayar["description"] and "yalnızca sayıları" in ayar["description"]
     assert [t["name"] for t in mani["tools"]] == [t["name"] for t in TOOLS]
     assert mani["compatibility"] == {"platforms": ["darwin"]}
-    assert "kurulu olmalı" in mani["long_description"]
+    assert "kurulu olmalı" in mani["long_description"] and "sınırlı kipte" in mani["long_description"]
 
     # Açılan paketteki motor da sunucu gibi yanıt verir.
     acik = tmp_path / "acik"

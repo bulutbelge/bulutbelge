@@ -8467,6 +8467,10 @@ mark.hl {
   font-size: 14px;
 }
 
+.agent-row > .btn {
+  flex-shrink: 0;
+}
+
 .agent-row > span {
   display: grid;
   gap: 2px;

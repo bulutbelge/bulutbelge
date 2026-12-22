@@ -52,7 +52,8 @@ def test_ortam_degiskeni_ajan_yolunda_yok_sayilir(uygulama_klasoru, tmp_path, mo
     uygulama_klasoru.mkdir(parents=True)  # uygulama kurulu, politika boş
     code, out, err = _run("folders", "--json")
     # Saldırganın ajan.json'u değil, uygulamanın (boş) politikası okunur.
-    assert code == 0 and json.loads(out) == {"folders": [], "allow_write": False}
+    bilgi = json.loads(out)
+    assert code == 0 and (bilgi["folders"], bilgi["allow_write"], bilgi["hazir"]) == ([], False, False)
     assert "yok sayıldı" in err
 
 
@@ -63,7 +64,8 @@ def test_ajan_yolu_uygulama_klasorunun_politikasini_kullanir(uygulama_klasoru, t
     _sahte_politika(uygulama_klasoru, belgeler)
     code, out, err = _run("folders", "--json")
     assert code == 0 and err == ""
-    assert json.loads(out) == {"folders": [str(belgeler)], "allow_write": True}
+    bilgi = json.loads(out)
+    assert (bilgi["folders"], bilgi["allow_write"], bilgi["hazir"]) == ([str(belgeler)], True, True)
 
 
 def test_gelistirme_modunda_veri_klasoru_kabul_edilir(tmp_path, monkeypatch):
@@ -112,7 +114,7 @@ def test_uygulama_kurulu_degilse_komut_anlasilir_hata_verir(uygulama_klasoru, tm
     assert not uygulama_klasoru.exists()
 
 
-def test_uygulama_kurulu_degilse_mcp_baslar_ama_arac_reddeder(uygulama_klasoru, tmp_path, monkeypatch):
+def test_uygulama_kurulu_degilse_mcp_sinirli_kipte_baslar(uygulama_klasoru, tmp_path, monkeypatch):
     monkeypatch.delenv("BULUTBELGE_DATA_DIR", raising=False)
     code, yanitlar, _ = _mcp(
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "deneme"}}},
@@ -125,12 +127,12 @@ def test_uygulama_kurulu_degilse_mcp_baslar_ama_arac_reddeder(uygulama_klasoru, 
     # Tanıtım (initialize, tools/list) uygulama olmadan da çalışır: kayıtlar ve istemciler araçları görebilir.
     assert yanitlar[0]["result"]["serverInfo"]["name"] == "bulutbelge"
     assert {t["name"] for t in yanitlar[1]["result"]["tools"]} >= {"bulutbelge_folders", "bulutbelge_scan"}
-    for yanit in yanitlar[2:]:
-        sonuc = yanit["result"]
-        assert sonuc["isError"] is True
-        assert sonuc["structuredContent"]["code"] == "app_not_installed"
-        assert sonuc["structuredContent"]["exit_code"] == cli.EXIT_REFUSED
-        assert "kurulu değil" in sonuc["content"][0]["text"]
+    # 22 Aralık 2026 kararı: araçlar app_not_installed yerine sınırlı kipte yanıt verir (ayrıntı: test_mcp_sinirli.py).
+    klasorler, tarama = (y["result"] for y in yanitlar[2:])
+    assert klasorler["isError"] is False and klasorler["structuredContent"]["kip"] == "sinirli"
+    assert klasorler["structuredContent"]["hazir"] is False and "kurulu değil" in klasorler["content"][0]["text"]
+    assert tarama["isError"] is True and tarama["structuredContent"]["code"] == "not_allowed"
+    assert tarama["structuredContent"]["exit_code"] == cli.EXIT_REFUSED
     assert not uygulama_klasoru.exists()
 
 
@@ -147,5 +149,8 @@ def test_uygulama_kuruluysa_mcp_uygulamanin_politikasini_kullanir(uygulama_klaso
     )
     sonuc = yanitlar[0]["result"]
     assert sonuc["isError"] is False
-    assert sonuc["structuredContent"] == {"folders": [str(belgeler)], "allow_write": True}
+    icerik = sonuc["structuredContent"]
+    assert icerik["folders"] == [str(belgeler)] and icerik["allow_write"] is True
+    assert set(icerik) == {a for a, _, _ in cli.JSON_OUTPUTS["folders"]}
+    assert icerik["hazir"] is True and icerik["neden"] is None
     assert "yok sayıldı" in err

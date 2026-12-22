@@ -29,7 +29,7 @@ import secrets
 from collections import Counter
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NoReturn
 
 from bulutbelge_core.audit import AuditError, AuditLog, _last_line, _locked, file_sha256, filter_records, to_csv
 from bulutbelge_core.dosya_adi import mask_log_text
@@ -75,8 +75,10 @@ class _MaskedLog(AuditLog):
 
 
 def key_path() -> Path:
-    """Mühür anahtarının yolu: `BULUTBELGE_JOURNAL_KEY_FILE` ya da veri klasöründe günlükten ayrı dosya."""
-    raw = os.environ.get(KEY_ENV)
+    """Mühür anahtarının yolu: `BULUTBELGE_JOURNAL_KEY_FILE` ya da veri klasöründe günlükten ayrı dosya.
+
+    Sınırlı kipte değişkene bakılmaz: uygulamanın anahtarı başka bir günlükte kullanılmasın."""
+    raw = None if settings.LIMITED.get() is not None else os.environ.get(KEY_ENV)
     return Path(raw) if raw else settings.data_dir() / KEY_FILE
 
 
@@ -200,9 +202,10 @@ def run(
     `result_of`: başarılı sonucun günlükteki adı ve notu (ör. kaçağa rağmen kayıt: "kacakla", türler)."""
     lg = _preflight()
     caller, agent = CALLER.get()
-    src_hash = file_sha256(source) if source and hash_source else None
-    base = {"caller": caller, "agent": agent, "source": source, "source_sha256": src_hash, "profile": profile, "purpose": purpose}
+    base = {"caller": caller, "agent": agent, "source": source, "source_sha256": None, "profile": profile, "purpose": purpose}
     try:
+        # Özet de burada: okunamayan dosya (izin yok) kayıtsız kalmasın.
+        base["source_sha256"] = file_sha256(source) if source and hash_source else None
         result = fn()
     except EngineError as exc:
         _append_failure(lg, op, base, "reddedildi" if exc.code in REFUSALS else "hata", exc.code)
@@ -290,7 +293,7 @@ def unmask_text(fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
 
 
 # Kullanıcının ya da iznin reddettiği işlemler (hata değil).
-REFUSALS = {"not_allowed", "vault_locked", "write_not_allowed", "terms_unavailable", "profile_not_allowed"}
+REFUSALS = {"not_allowed", "vault_locked", "write_not_allowed", "terms_unavailable", "profile_not_allowed", "profile_missing", "limited_mode"}
 
 
 def _append_failure(lg: AuditLog, op: str, base: dict[str, Any], result: str, code: str) -> None:
@@ -300,11 +303,20 @@ def _append_failure(lg: AuditLog, op: str, base: dict[str, Any], result: str, co
         pass  # asıl hata kullanıcıya dönsün; işlem zaten yapılmadı
 
 
-def refuse(op: str, code: str, message: str, *, source: str | None = None, profile: str | None = None) -> None:
+def refuse(op: str, code: str, message: str, *, source: str | None = None, profile: str | None = None) -> NoReturn:
     """İzin dışı istek: işlem yapılmadan önce reddedildiği günlüğe yazılır, sonra hata verilir."""
+    _stop("reddedildi", op, code, message, source, profile)
+
+
+def fail(op: str, code: str, message: str, *, source: str | None = None, profile: str | None = None) -> NoReturn:
+    """Yanlış istek (eksik ya da geçersiz argüman): `refuse` gibi, kaydın sonucu "hata"."""
+    _stop("hata", op, code, message, source, profile)
+
+
+def _stop(result: str, op: str, code: str, message: str, source: str | None, profile: str | None) -> NoReturn:
     lg = _preflight()
     caller, agent = CALLER.get()
-    lg.append(op, caller=caller, agent=agent, source=source, profile=profile, result="reddedildi", error=code)
+    lg.append(op, caller=caller, agent=agent, source=source, profile=profile, result=result, error=code)
     raise EngineError(code, message)
 
 

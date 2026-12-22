@@ -10,3 +10,4 @@ numpy>=1.26
 cryptography>=42
 pyinstaller
 setuptools>=68
+# RapidOCR ayrı kilitte (requirements-rapidocr.lock, --no-deps): opencv-python bağımlılığı headless ile çakışır.

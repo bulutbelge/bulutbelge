@@ -289,6 +289,9 @@ class Rules:
         return self.date_shift_days
     # Tür bazında isteğe bağlı muafiyet/kural gerekçesi (ör. {"tc_kimlik": "KVKK Md.28"}).
     reasons: dict[str, str] = field(default_factory=dict)
+    # Belge ülkeleri (bkz. ulke_kurallari.ULKELER). Türk kuralları her zaman çalışır; "us" ve "gb" ABD ve
+    # Birleşik Krallık kurallarını ekler (TAKIP MB.17). Varsayılan yalnızca Türkiye: masaüstü ve sunucu değişmez.
+    ulkeler: list[str] = field(default_factory=lambda: ["tr"])
 
     @classmethod
     def default(cls) -> Rules:
@@ -349,6 +352,11 @@ class Rules:
 
         rules.pseudonym_per_document = data.get("pseudonym_scope") == "belge"
         rules.terms = _clean_list(data.get("terms"))
+        if data.get("ulkeler") is not None:
+            from .ulke_kurallari import ULKELER
+
+            ulkeler = [u for u in _clean_list(data.get("ulkeler")) if u in ULKELER]
+            rules.ulkeler = ulkeler or ["tr"]
         rules.whitelist = _clean_list(data.get("whitelist"))
         rules.institutions = _clean_list(data.get("institutions"))
         if data.get("signature_labels") is not None:

@@ -4,8 +4,8 @@ Bu dosya `python core/tools/lisans_listesi_uret.py` ile üretilir; elle düzenle
 
 ## Paylaşımlı (copyleft) ya da bilinmeyen lisanslılar
 
-- bulutbelge-core 0.1.0: AGPL-3.0-only (Python (motor ortamı))
-- bulutbelge-engine 0.1.0: AGPL-3.0-only (Python (motor ortamı))
+- bulutbelge-core 0.1.5: AGPL-3.0-only (Python (motor ortamı))
+- bulutbelge-engine 0.1.5: AGPL-3.0-only (Python (motor ortamı))
 - cssparser 0.37.0: MPL-2.0 (Rust (kabuk))
 - cssparser-macros 0.7.1: MPL-2.0 (Rust (kabuk))
 - dtoa-short 0.3.5: MPL-2.0 (Rust (kabuk))
@@ -20,13 +20,13 @@ Bu dosya `python core/tools/lisans_listesi_uret.py` ile üretilir; elle düzenle
 - r-efi 6.0.0: MIT OR Apache-2.0 OR LGPL-2.1-or-later (Rust (kabuk))
 - selectors 0.38.0: MPL-2.0 (Rust (kabuk))
 
-## Python (motor ortamı) (27 paket)
+## Python (motor ortamı) (30 paket)
 
-**MIT** (6): PyYAML 6.0.3, altgraph 0.17.5, macholib 1.16.4, pip 26.2.1, setuptools 84.2.1, tabulate 0.10.0
+**MIT** (7): PyYAML 6.0.3, altgraph 0.17.5, macholib 1.16.4, pip 26.2.2, pyclipper 1.4.0, setuptools 84.2.1, tabulate 0.10.0
 
-**BSD-3-Clause** (4): lxml 6.1.3, networkx 3.7, psutil 7.2.2, pycparser 3.12
+**BSD-3-Clause** (5): lxml 6.1.3, networkx 3.7, psutil 7.2.2, pycparser 3.12, shapely 2.2.0
 
-**AGPL-3.0-only** (2): bulutbelge-core 0.1.0, bulutbelge-engine 0.1.0
+**AGPL-3.0-only** (2): bulutbelge-core 0.1.5, bulutbelge-engine 0.1.5
 
 **Apache 2.0** (2): flatbuffers 25.12.19, opencv-python-headless 4.14.0.94
 
@@ -35,6 +35,8 @@ Bu dosya `python core/tools/lisans_listesi_uret.py` ile üretilir; elle düzenle
 **3-Clause BSD License** (1): protobuf 7.36.2
 
 **Apache Software License / GNU General Public License v2 (GPLv2)** (1): pyinstaller-hooks-contrib 2026.10
+
+**Apache-2.0** (1): rapidocr-onnxruntime 1.4.4
 
 **Apache-2.0 AND CNRI-Python** (1): regex 2026.11.15
 

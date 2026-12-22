@@ -5,11 +5,11 @@ bulutbelge \- izinli klasörlerde değersiz tarama, maskeli okuma ve maskeli kop
 .SH ÖZET
 .nf
 bulutbelge scan [\-h] [\-\-profil PROFIL] [\-\-ajan AJAN] [\-\-json] dosya
-bulutbelge read [\-h] [\-\-profil PROFIL] [\-\-ajan AJAN] [\-\-json] dosya
+bulutbelge read [\-h] [\-\-profil PROFIL] [\-\-ajan AJAN] [\-\-json] [\-\-baslangic N] [\-\-en\-cok N] dosya
 bulutbelge mask [\-h] [\-\-profil PROFIL] [\-\-ajan AJAN] [\-\-json] [\-\-hedef HEDEF] dosya
 bulutbelge folders [\-h] [\-\-json]
 bulutbelge kilavuz [\-h] [\-\-yonerge | \-\-skill]
-bulutbelge mcp [\-h]
+bulutbelge mcp [\-h] [\-\-klasor [YOL ...]]
 .fi
 .SH AÇIKLAMA
 .PP
@@ -51,6 +51,16 @@ Ajanın adı (günlüğe yazılır), ör. claude\-code
 .B \-\-json
 Çıktıyı JSON olarak ver
 .RE
+.RS
+.TP
+.B \-\-baslangic
+Maskeli metnin N. karakterinden başla (varsayılan 0)
+.RE
+.RS
+.TP
+.B \-\-en\-cok
+En çok N karakter yazdır (varsayılan: tümü)
+.RE
 .TP
 .B mask
 Maskeli kopyayı yeni dosyaya yazar
@@ -76,7 +86,7 @@ Maskeli kopyanın yolu (varsayılan: kaynağın yanında _maskeli)
 .RE
 .TP
 .B folders
-İzinli klasörleri ve yazma iznini gösterir
+İzinli klasörleri, yazma iznini ve hazır olup olmadığını gösterir
 .RS
 .TP
 .B \-\-json
@@ -97,7 +107,12 @@ Claude Code beceri dosyasını (SKILL.md) yazdır
 .RE
 .TP
 .B mcp
-Yerel MCP sunucusu: yalnızca stdio, ağ portu açmaz (araçlar: folders, scan, read, mask)
+Yerel MCP sunucusu: yalnızca stdio, ağ portu açmaz (araçlar: folders, list, scan, read, search, mask, mask_text)
+.RS
+.TP
+.B \-\-klasor
+Masaüstü uygulaması kurulu değilken (sınırlı kip) taranabilecek klasörler, tam yol; yalnızca sayılar döner. Uygulama kuruluysa yok sayılır: izin uygulamadan gelir
+.RE
 .SH ÇIKIŞ KODLARI
 .TP
 .B 0
@@ -110,7 +125,7 @@ Belge ya da işlem hatası (bozuk dosya, desteklenmeyen biçim, kaçak denetimi,
 Kullanım hatası (yanlış argüman, kural takımı yok). Ajan: Komutu düzelt.
 .TP
 .B 3
-İzin yok: dosya izinli klasör dışında, yazma izni yok, kasa koşulu, atanandan gevşek kural takımı, masaüstü uygulaması kurulu değil. Ajan: Dur, mesajı aynen ilet; izni aşmaya çalışma.
+İzin yok: dosya izinli klasör dışında, yazma izni yok, kasa koşulu, atanandan gevşek ya da silinmiş kural takımı, masaüstü uygulaması kurulu değil. Ajan: Dur, mesajı aynen ilet; izni aşmaya çalışma.
 .TP
 .B 4
 İşlem günlüğü yazılamıyor; güvenlik için işlem yapılmadı. Ajan: Dur, kullanıcıya bildir.
@@ -130,10 +145,13 @@ object. Tarama özeti (alanlar aşağıda); değer ve metin yok
 boolean. Başarıda her zaman true
 .TP
 .B text
-string. Belgenin maskeli metni
+string. Belgenin maskeli metni (istenen parça)
 .TP
 .B summary
 object. İşlem özeti (alanlar aşağıda)
+.TP
+.B parca
+object. Parçanın yeri: offset, son, toplam, sonraki_offset (karakter; son parçada null)
 .SS mask \-\-json
 .TP
 .B ok
@@ -148,6 +166,24 @@ array of string. İzinli klasörler
 .TP
 .B allow_write
 boolean. Maskeli kopya yazma izni
+.TP
+.B kural_takimi
+string | null. Ajanın kural takımının adı; bulunamıyorsa null
+.TP
+.B hazir
+boolean. Ajan belge okuyabilir mi
+.TP
+.B neden
+string | null. Hazır değilse: no_folders, terms_unavailable, profile_missing; hazırsa null
+.TP
+.B ocr
+boolean. Taranmış sayfalar için OCR kullanılabiliyor mu
+.TP
+.B surum
+string. Motorun sürümü
+.TP
+.B uzantilar
+array of string. Desteklenen dosya uzantıları (noktasız, sıralı)
 .SS summary (read, mask)
 .TP
 .B islem
@@ -217,13 +253,39 @@ Maske kaldırma (takma adı gerçek değere çevirme) ve kasa açma komut satır
 Günlük yazılamazsa işlem yapılmaz.
 .PP
 Zorlanmayan (ajanın kendi disiplini): ajan, izinli klasördeki dosyaları kabuktan doğrudan da okuyabilir; BulutBelge bunu engelleyemez. Engel, ajan aracının kendi izin ayarlarıdır (örn. Claude Code'da o klasörlere doğrudan okuma izni vermemek, yalnızca bulutbelge komutunu izinli saymak). Hazır yönerge bunu ajana söyler.
+.SS Doğrudan okumayı kapatan hazır ayar (Claude Code)
+.PP
+Ayarlar › Ajan erişimi › Okuma yasağını kopyala düğmesi, izinli klasörler için Claude Code'un alışılmış okuma yollarını kapatan metni panoya alır. BulutBelge hiçbir ajan ayar dosyasına yazmaz; metni siz eklersiniz. Örnek:
+.nf
+{
+  "permissions": {
+    "deny": [
+      "Read(//Users/ornek/Belgeler/Sözleşmeler/**)"
+    ]
+  }
+}
+.fi
+.IP \(bu 2
+Nereye: ~/.claude/settings.json. Dosyada permissions.deny varsa satırları o listeye katın; metni dosyanın yerine yapıştırmayın. Klasör listesi değişince yeniden kopyalayın.
+.IP \(bu 2
+Yol biçimi: macOS ve Linux'ta //Users/..., Windows'ta //c/Users/.... Ağ yolu (\e\esunucu\e...) ve * ? [ ] ! \e ya da denetim karakteri taşıyan yol için satır üretilmez; uygulama kaç klasörün atlandığını söyler, o klasörlerde doğrudan okuma açık kalır.
+.IP \(bu 2
+Neyi kapatır: Claude Code 2.1.296 ile Linux'ta denendi: Read, cat, grep ve ls reddedildi, bulutbelge_read etkilenmedi. O klasördeki dosyaları düzenlemeyi de kapatır; kaynak kod klasörü için uygun değildir.
+.IP \(bu 2
+Tam engel değildir: betikle okumayı kapatmaz (denemede python3 ile dosya açılabildi).
+.IP \(bu 2
+Denenmedi: macOS ve Windows. Windows yol biçimi Claude Code belgesindeki kuraldan çıkarılmıştır; ekledikten sonra ajandan o klasördeki sahte bir dosyayı doğrudan okumasını isteyip reddedildiğini görün.
+.IP \(bu 2
+İsteğe bağlı, kabuk yalıtımı (denenmedi): betikle okumayı da kapatmak için Claude Code'un kabuk yalıtımı (sandbox) gerekir. Belgesine göre okuma yasaklarını yalıtılmış komutlara da uygular (macOS, Linux, WSL2); yerel MCP sunucuları yalıtımın dışındadır. Bütün kabuk komutlarını etkiler ve bulutbelge komutunun belgeyi okumasını da engellemesi beklenir; bu durumda MCP araçlarını kullanın. Bu yüzden hazır metinde yoktur.
+.PP
+Öteki ajan araçları için hazır metin henüz yoktur.
 .PP
 Maskeleme %100 doğru değildir: bir bilgiyi kaçırabilir ya da gerekenden fazlasını maskeleyebilir. Önemli belgelerde çıktıyı paylaşmadan önce kontrol edin (ayrıntı: Kullanım Koşulları).
 .SH SINIRLAR
 .IP \(bu 2
 Ajan aracı izinli klasördeki dosyalara kabuktan doğrudan erişebiliyorsa BulutBelge bunu engellemez (yukarıda "Zorlanmayan").
 .IP \(bu 2
-İşlem günlüğü dosya yollarını tutar; dosya adında kişi adı varsa günlükte de görünür.
+İşlem günlüğü dosya yollarını tutar; günlükte dosya ve klasör adlarındaki kişisel veri etikete çevrilir (ör. [AD SOYAD] dilekçe.txt). Ad tespiti %100 değildir.
 .IP \(bu 2
 Başarılı mask işlemi arayüzdeki "Son yapılanlar" listesine "Ajan (ad)" etiketiyle de eklenir; read ve reddedilen çağrılar yalnızca işlem günlüğüne girer.
 .IP \(bu 2

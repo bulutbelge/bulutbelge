@@ -45,7 +45,7 @@ EXIT_CODES: dict[int, tuple[str, str]] = {
     ),
     EXIT_USAGE: ("Kullanım hatası (yanlış argüman, kural takımı yok)", "Komutu düzelt"),
     EXIT_REFUSED: (
-        "İzin yok: dosya izinli klasör dışında, yazma izni yok, kasa koşulu, atanandan gevşek kural takımı, "
+        "İzin yok: dosya izinli klasör dışında, yazma izni yok, kasa koşulu, atanandan gevşek ya da silinmiş kural takımı, "
         "masaüstü uygulaması kurulu değil",
         "**Dur**, mesajı aynen ilet; izni aşmaya çalışma",
     ),
@@ -83,8 +83,9 @@ JSON_OUTPUTS: dict[str, list[tuple[str, str, str]]] = {
     ],
     "read": [
         ("ok", "boolean", "Başarıda her zaman true"),
-        ("text", "string", "Belgenin maskeli metni"),
+        ("text", "string", "Belgenin maskeli metni (istenen parça)"),
         ("summary", "object", "İşlem özeti (alanlar aşağıda)"),
+        ("parca", "object", "Parçanın yeri: offset, son, toplam, sonraki_offset (karakter; son parçada null)"),
     ],
     "mask": [
         ("ok", "boolean", "Başarıda her zaman true"),
@@ -93,6 +94,12 @@ JSON_OUTPUTS: dict[str, list[tuple[str, str, str]]] = {
     "folders": [
         ("folders", "array of string", "İzinli klasörler"),
         ("allow_write", "boolean", "Maskeli kopya yazma izni"),
+        ("kural_takimi", "string | null", "Ajanın kural takımının adı; bulunamıyorsa null"),
+        ("hazir", "boolean", "Ajan belge okuyabilir mi"),
+        ("neden", "string | null", "Hazır değilse: no_folders, terms_unavailable, profile_missing; hazırsa null"),
+        ("ocr", "boolean", "Taranmış sayfalar için OCR kullanılabiliyor mu"),
+        ("surum", "string", "Motorun sürümü"),
+        ("uzantilar", "array of string", "Desteklenen dosya uzantıları (noktasız, sıralı)"),
     ],
 }
 
@@ -131,6 +138,7 @@ EXAMPLES: dict[str, list[str]] = {
         'bulutbelge read "C:\\Belgeler\\ornek_basvuru.pdf" --ajan claude-code',
         'bulutbelge read "C:\\Belgeler\\ornek_tablo.xlsx" --json --ajan claude-code',
         'bulutbelge read "C:\\Belgeler\\ornek_dilekce.docx" --profil varsayilan',
+        'bulutbelge read "C:\\Belgeler\\ornek_uzun.docx" --baslangic 0 --en-cok 15000 --ajan claude-code',
     ],
     "mask": [
         'bulutbelge mask "C:\\Belgeler\\ornek_basvuru.pdf" --ajan claude-code',
@@ -142,6 +150,7 @@ EXAMPLES: dict[str, list[str]] = {
     "mcp": [
         "claude mcp add bulutbelge -- bulutbelge mcp",
         "BULUTBELGE_AJAN=cursor bulutbelge mcp",
+        'bulutbelge mcp --klasor "C:\\Belgeler"',
     ],
 }
 
@@ -212,22 +221,33 @@ def _parser() -> argparse.ArgumentParser:
     r = sub.add_parser("read", parents=[common], help="Belgenin maskeli metnini yazdırır",
                        epilog=_epilog("read"), formatter_class=raw)
     r.add_argument("dosya")
+    r.add_argument("--baslangic", type=int, default=0, metavar="N", help="Maskeli metnin N. karakterinden başla (varsayılan 0)")
+    r.add_argument("--en-cok", type=int, default=None, metavar="N", help="En çok N karakter yazdır (varsayılan: tümü)")
     m = sub.add_parser("mask", parents=[common], help="Maskeli kopyayı yeni dosyaya yazar",
                        epilog=_epilog("mask"), formatter_class=raw)
     m.add_argument("dosya")
     m.add_argument("--hedef", help="Maskeli kopyanın yolu (varsayılan: kaynağın yanında _maskeli)")
-    f = sub.add_parser("folders", help="İzinli klasörleri ve yazma iznini gösterir",
+    f = sub.add_parser("folders", help="İzinli klasörleri, yazma iznini ve hazır olup olmadığını gösterir",
                        epilog=_epilog("folders"), formatter_class=raw)
     f.add_argument("--json", action="store_true")
     k = sub.add_parser("kilavuz", help="Ajan kılavuzunu yazdırır (kurulum, komutlar, çıkış kodları, hazır yönerge, beceri)",
                        epilog=_epilog("kilavuz"), formatter_class=raw)
-    sub.add_parser(
+    mc = sub.add_parser(
         "mcp",
-        help="Yerel MCP sunucusu: yalnızca stdio, ağ portu açmaz (araçlar: folders, scan, read, mask)",
+        help="Yerel MCP sunucusu: yalnızca stdio, ağ portu açmaz (araçlar: folders, list, scan, read, search, mask, mask_text)",
         description="Ajan aracının alt süreç olarak başlattığı MCP sunucusu: yalnızca stdio, ağ portu açmaz. Araçlar komut satırıyla aynı izin "
         "denetimini ve işlem günlüğünü kullanır. Ajan adı BULUTBELGE_AJAN ortam değişkeninden ya da istemcinin adından.",
         epilog=_epilog("mcp", with_codes=False),
         formatter_class=raw,
+    )
+    mc.add_argument(
+        "--klasor",
+        nargs="*",
+        action="extend",
+        default=[],
+        metavar="YOL",
+        help="Masaüstü uygulaması kurulu değilken (sınırlı kip) taranabilecek klasörler, tam yol; yalnızca sayılar döner. "
+        "Uygulama kuruluysa yok sayılır: izin uygulamadan gelir",
     )
     kg = k.add_mutually_exclusive_group()
     kg.add_argument("--yonerge", action="store_true", help="Yalnızca ajanın talimat dosyasına (CLAUDE.md, AGENTS.md) eklenecek hazır yönergeyi yazdır")
@@ -316,25 +336,24 @@ def _run(argv: list[str], stdout, stderr, stdin=None) -> int:
         from . import mcp
 
         if stdout is sys.__stdout__ and stdin is None:
-            mcp.serve_stdio()
+            mcp.serve_stdio(args.klasor)
         else:
-            mcp.serve(stdin if stdin is not None else sys.stdin, stdout)
+            mcp.serve(stdin if stdin is not None else sys.stdin, stdout, args.klasor)
         return EXIT_OK
 
     from . import ajan, journal
     from .protocol import EngineError
 
     try:
+        journal.CALLER.set(("ajan", (getattr(args, "ajan", None) or "ajan")[:60]))
         if args.command == "folders":
             info = ajan.folders()
             if args.json:
                 stdout.write(json.dumps(info, ensure_ascii=False) + "\n")
             else:
-                stdout.write("İzinli klasörler:\n" + ("".join(f"  {f}\n" for f in info["folders"]) or "  (yok)\n"))
-                stdout.write(f"Maskeli kopya yazma izni: {'var' if info['allow_write'] else 'yok'}\n")
+                stdout.write(ajan.format_folders(info))
             return EXIT_OK
 
-        journal.CALLER.set(("ajan", (args.ajan or "ajan")[:60]))
         if args.command == "scan":
             summary = ajan.scan(args.dosya, args.profil)
             if args.json:
@@ -344,12 +363,16 @@ def _run(argv: list[str], stdout, stderr, stdin=None) -> int:
             return EXIT_OK
 
         if args.command == "read":
-            result = ajan.read(args.dosya, args.profil)
+            result = ajan.read(args.dosya, args.profil, args.baslangic, args.en_cok)
             if args.json:
                 stdout.write(json.dumps({"ok": True, **result}, ensure_ascii=False) + "\n")
             else:
                 stdout.write(result["text"].rstrip("\n") + "\n\n")
                 _print_summary(result["summary"], stdout)
+                part = result["parca"]
+                if part["offset"] or part["sonraki_offset"] is not None:
+                    more = "" if part["sonraki_offset"] is None else f"; devamı: --baslangic {part['sonraki_offset']}"
+                    stdout.write(f"Parça: karakter {part['offset']}–{part['son']} / {part['toplam']}{more}\n")
             return EXIT_OK
 
         result = ajan.mask(args.dosya, args.hedef, args.profil, args.ajan)

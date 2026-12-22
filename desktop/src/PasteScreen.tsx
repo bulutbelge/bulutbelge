@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { engineCall, PdfFinding, Rules } from "./engine";
+import { excludedIds, nextSelection } from "./pasteSelection";
 import { canLearn, ReviewExtras, UNCERTAIN } from "./ReviewExtras";
 import { TextPreview } from "./TextPreview";
 import { useT } from "./i18n";
@@ -8,7 +9,7 @@ import { Icon } from "./ui";
 /**
  * Metin yapıştır: e-posta, not ya da yapay zekâya gönderilecek bir istem. Metin yalnızca
  * bellekte taranır (motorda text.scan); temizlenmiş metin burada kurulur ve panoya kopyalanır.
- * Hiçbir şey diske yazılmaz. Seçimler değere göre tutulur; metin düzenlenince kaybolmaz.
+ * Hiçbir şey diske yazılmaz. Seçimler değere göre tutulur (pasteSelection.ts); metin düzenlenince kaybolmaz.
  */
 const CLEAR_CLIP_KEY = "bb.panoyuTemizle";
 const CLEAR_CLIP_MS = 60_000;
@@ -117,31 +118,17 @@ export function PasteScreen({
 
   const defaultOff = (f: PdfFinding) => offByRule(f.type) || f.confidence === UNCERTAIN;
   const excluded = useMemo(
-    () =>
-      new Set(
-        findings
-          .filter((f) => userOff.has(f.value) || (defaultOff(f) && !userOn.has(f.value)))
-          .map((f) => f.id),
-      ),
+    () => excludedIds(findings, defaultOff, userOn, userOff),
     // defaultOff kural takımına bağlı; findings kurallar değişince zaten yenilenir
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [findings, userOn, userOff],
   );
 
   function setHidden(items: PdfFinding[], hide: boolean) {
-    const on = new Set(userOn);
-    const off = new Set(userOff);
-    const newlyOff: PdfFinding[] = [];
-    for (const f of items) {
-      on.delete(f.value);
-      off.delete(f.value);
-      if (hide && defaultOff(f)) on.add(f.value);
-      if (!hide && !defaultOff(f)) off.add(f.value);
-      if (!hide && !excluded.has(f.id) && items.length === 1 && canLearn(f)) newlyOff.push(f);
-    }
-    setUserOn(on);
-    setUserOff(off);
-    setLastOff(newlyOff);
+    const next = nextSelection(items, hide, findings, defaultOff, userOn, userOff);
+    setUserOn(next.on);
+    setUserOff(next.off);
+    setLastOff(!hide && items.length === 1 ? items.filter((f) => !excluded.has(f.id) && canLearn(f)) : []);
     setCopied(false);
   }
 

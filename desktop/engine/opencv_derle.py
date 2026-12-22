@@ -43,6 +43,23 @@ CMAKE_ARGS = " ".join(
     )
 )
 
+# OpenCV'nin setup.py'si `skbuild.cmaker.CMaker` kullanır; scikit-build 1.0.0 (2 Aralık 2026) bunu kaldırdı. OpenCV
+# sürümü sınırlamadığı için (">=0.14.0") yalıtılmış derleme ortamı kendiliğinden yenisini kuruyordu.
+DERLEME_KISITLARI = "scikit-build==0.19.1\n"
+
+
+def derleme_ortami(klasor: Path) -> dict[str, str]:
+    """pip'in yalıtılmış derleme ortamı için değişkenler: başsız kip, CMake ayarları, sabit derleme araçları."""
+    kisit = klasor / "derleme-kisitlari.txt"
+    kisit.write_text(DERLEME_KISITLARI, encoding="utf-8")
+    # URI: pip bu değişkenleri boşluktan böler, klasör adında boşluk olabilir. Eski pip PIP_CONSTRAINT'i,
+    # yenisi PIP_BUILD_CONSTRAINT'i derleme ortamına uygular.
+    uri = kisit.resolve().as_uri()
+    ortam = dict(os.environ, ENABLE_HEADLESS="1", CMAKE_ARGS=CMAKE_ARGS, PIP_CONSTRAINT=uri, PIP_BUILD_CONSTRAINT=uri)
+    if sys.platform == "darwin":
+        ortam.setdefault("MACOSX_DEPLOYMENT_TARGET", "13.0")
+    return ortam
+
 
 def kilitten_oku() -> tuple[str, set[str]]:
     """Kilit dosyasındaki sürüm ve izin verilen SHA-256 özetleri."""
@@ -121,9 +138,7 @@ def main() -> None:
     if tekerlek is None:
         arsiv = kaynagi_indir(surum, izinli, klasor)
         kaynak = kaynagi_ac_ve_yamala(arsiv, klasor / "kaynak")
-        ortam = dict(os.environ, ENABLE_HEADLESS="1", CMAKE_ARGS=CMAKE_ARGS)
-        if sys.platform == "darwin":
-            ortam.setdefault("MACOSX_DEPLOYMENT_TARGET", "13.0")
+        ortam = derleme_ortami(klasor)
         print(f"{PAKET} {surum} kaynaktan derleniyor (FFmpeg'siz); bu birkaç on dakika sürebilir", flush=True)
         subprocess.run(
             [sys.executable, "-m", "pip", "wheel", "--no-deps", "--no-cache-dir", str(kaynak), "-w", str(klasor)],

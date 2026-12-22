@@ -65,7 +65,10 @@ def test_engine_with_arguments_runs_as_cli(tmp_path):
     r = subprocess.run(
         [sys.executable, "-m", "bulutbelge_engine", "cli", "folders", "--json"], capture_output=True, text=True, env=env, timeout=60
     )
-    assert r.returncode == 0 and json.loads(r.stdout) == {"folders": [], "allow_write": False}
+    data = json.loads(r.stdout)
+    assert r.returncode == 0 and data["folders"] == [] and data["allow_write"] is False
+    assert list(data) == [a for a, _, _ in cli.JSON_OUTPUTS["folders"]]
+    assert data["hazir"] is False and data["neden"] == "no_folders"
 
 
 def test_prompt_uses_the_real_command_of_this_installation():
@@ -81,6 +84,59 @@ def test_command_here_in_development_points_to_this_python(monkeypatch):
     assert kilavuz.command_here().endswith("-m bulutbelge_engine.cli")
     monkeypatch.setattr(kilavuz.shutil, "which", lambda _n: "/usr/local/bin/bulutbelge")
     assert kilavuz.command_here() == "bulutbelge"
+
+
+def test_agent_guide_has_ready_mcp_config(monkeypatch):
+    """Panelin "MCP ayarını kopyala" düğmesi: ayrıştırılabilen JSON, bu kurulumun gerçek komutuyla."""
+    windows = r"C:\Program Files\BulutBelge\engine\bulutbelge-engine.exe"
+    cases = [
+        ("/usr/local/bin/bulutbelge", False, sys.executable, ["bulutbelge"], "bulutbelge mcp"),
+        (None, True, windows, [windows], f'"{windows}" mcp'),
+        (None, False, "/opt/py/python", ["/opt/py/python", "-m", "bulutbelge_engine.cli"], "/opt/py/python -m bulutbelge_engine.cli mcp"),
+    ]
+    for on_path, frozen, exe, parts, line in cases:
+        monkeypatch.setattr(kilavuz.shutil, "which", lambda _n, found=on_path: found)
+        monkeypatch.setattr(kilavuz.sys, "frozen", frozen, raising=False)
+        monkeypatch.setattr(kilavuz.sys, "executable", exe)
+        guide = handle_line(json.dumps({"id": 1, "method": "agent.guide", "params": {}}))["result"]
+        server = json.loads(guide["mcp"]["json"])["mcpServers"]["bulutbelge"]
+        assert kilavuz.command_parts() == parts
+        assert [server["command"], *server["args"]] == [*parts, "mcp"] and set(server) == {"command", "args"}
+        assert guide["mcp"]["claude_code"] == f"claude mcp add bulutbelge -- {line}"
+        assert "BULUTBELGE_GELISTIRME" not in json.dumps(guide["mcp"])
+
+
+def test_read_deny_rules_for_claude_code():
+    """Panelin "Okuma yasağını kopyala" düğmesi: yanlış satır üretmektense klasör atlanır."""
+    uygun = {
+        "/Users/ornek/Belgeler": "Read(//Users/ornek/Belgeler/**)",
+        "/home/ornek/Sözleşme Dosyaları (2026)": "Read(//home/ornek/Sözleşme Dosyaları (2026)/**)",
+        r"C:\Users\Örnek Kişi\Belgeler (1)": "Read(//c/Users/Örnek Kişi/Belgeler (1)/**)",
+        "D:/Arsiv/": "Read(//d/Arsiv/**)",
+    }
+    atlanan = [
+        r"\\sunucu\paylasim", "//sunucu/paylasim", r"\\?\C:\Belgeler", "goreli/yol", "C:goreli",
+        "/veri/a*b", "/veri/a?b", "/veri/[a]", "/veri/a]b", "/veri/!a", "/veri/a\\b", "/veri/a\nb", "/veri/a\x7fb",
+        r"C:\Belgeler\[eski]", r"C:\Belgeler\!onemli",
+    ]
+    sonuc = kilavuz.read_deny([*uygun, *atlanan])
+    assert json.loads(sonuc["json"]) == {"permissions": {"deny": list(uygun.values())}}
+    assert (sonuc["count"], sonuc["skipped"]) == (len(uygun), atlanan)
+    assert "Sözleşme" in sonuc["json"]  # Türkçe harf kaçışlanmaz: kullanıcı okuyabilsin
+    # Klasör ya da üretilecek satır yoksa boş "deny" listesi verilmez.
+    assert kilavuz.read_deny([]) == {"json": "", "count": 0, "skipped": []}
+    assert kilavuz.read_deny(["/veri/a*b"]) == {"json": "", "count": 0, "skipped": ["/veri/a*b"]}
+
+
+def test_agent_guide_read_deny_uses_saved_folders(tmp_path):
+    def yasak() -> dict:
+        return handle_line(json.dumps({"id": 1, "method": "agent.guide", "params": {}}))["result"]["read_deny"]
+
+    assert yasak()["count"] == 0
+    belgeler = tmp_path / "İzinli Belgeler"
+    belgeler.mkdir()
+    kayit = handle_line(json.dumps({"id": 1, "method": "agent.save", "params": {"folders": [str(belgeler)]}}))
+    assert yasak() == kilavuz.read_deny(kayit["result"]["folders"]) and yasak()["count"] == 1
 
 
 def _guide_table(heading: str) -> list[list[str]]:
@@ -108,6 +164,11 @@ def test_json_summary_fields_match_guide_schema():
     start = lines.index("`summary` nesnesi (read ve mask için aynı):")
     summary = _guide_table(lines[start])
     assert [(a.strip("`"), t.replace("\\|", "|"), d.replace("\\|", "|")) for a, t, d in summary] == cli.SUMMARY_FIELDS
+
+
+def test_json_folders_fields_match_guide_table():
+    rows = _guide_table("`folders --json`:")
+    assert [(a.strip("`"), t.replace("\\|", "|"), d) for a, t, d in rows] == cli.JSON_OUTPUTS["folders"]
 
 
 def help_of(capsys, *argv):

@@ -62,6 +62,15 @@ def test_custom_terms_word_boundary_and_case():
     assert found == [("ozel_ifade", "ali veli")]
 
 
+@pytest.mark.parametrize("terim, metin", [
+    ("İzmir", "IZMIR"), ("İzmir", "izmir"), ("izmir", "İZMİR"),
+    ("Işık", "IŞIK"), ("Işık", "ışık"), ("ışık", "IŞIK"), ("istanbul", "İSTANBUL"),
+])
+def test_custom_terms_turkish_i(terim, metin):
+    rules = Rules.from_dict({"terms": [terim]})
+    assert types(f"Not: {metin} şubesi", rules) == [("ozel_ifade", metin)]
+
+
 def test_custom_pattern():
     rules = Rules.from_dict({"patterns": [{"name": "Proje kodu", "pattern": r"PRJ-\d{4}"}]})
     assert types("Kod: PRJ-0042", rules) == [("ozel_kalip", "PRJ-0042")]

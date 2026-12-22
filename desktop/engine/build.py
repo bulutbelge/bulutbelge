@@ -35,10 +35,11 @@ def target_triple() -> str:
 SILINECEK = ("pymupdf/layout", "pymupdf/mupdf-devel")
 
 # Pakette bulunursa derleme durur. Ad parçası, büyük/küçük harf duyarsız.
-# - pymupdf4llm, onnxruntime: kullanılmaz; lisans ve boyut (NOTICE.md).
+# - pymupdf4llm: kullanılmaz; lisans ve boyut (NOTICE.md). onnxruntime 11 Aralık 2026'dan beri pakette
+#   (kimlik kartı için RapidOCR; docs/kararlar/2026-12-10-kart-ocr-rapidocr.md).
 # - FFmpeg ve GPL kodekleri: OpenCV video modülü olmadan (FFmpeg'siz) derlenmiş olmalı.
 YASAK_PARCALAR = (
-    "pymupdf4llm", "onnxruntime", "pymupdf_layout",
+    "pymupdf4llm", "pymupdf_layout",
     "libavcodec", "libavformat", "libavutil", "libswscale", "libswresample", "libpostproc",
     "libx264", "libx265", "librubberband", "libvidstab", "opencv_videoio_ffmpeg", "avcodec-", "avformat-",
 )
@@ -57,6 +58,67 @@ def paket_icerigini_denetle(kok: Path) -> None:
     )
     if bulunan:
         raise SystemExit("Pakette olmaması gereken dosyalar var:\n  " + "\n  ".join(bulunan[:40]))
+
+
+# RapidOCR modelleri; Intel Mac dışında pakette olmalı (onnxruntime'ın Intel tekerleği yok). Metin bulma ve yön
+# modeli RapidOCR paketiyle gelir. Tanıma modeli Latin PP-OCRv5'tir (tessdata_indir.py indirir, `ocr_modelleri/`);
+# paketle gelen Çince+İngilizce tanıma modeli kullanılmaz ve paketten çıkarılır.
+RAPIDOCR_MODELLERI = ("ch_PP-OCRv4_det_infer.onnx", "ch_ppocr_mobile_v2.0_cls_infer.onnx")
+RAPIDOCR_LATIN = "latin_PP-OCRv5_rec_mobile.onnx"  # bulutbelge_engine.RAPIDOCR_LATIN ile aynı
+RAPIDOCR_ESKI_TANIMA = "ch_PP-OCRv4_rec_infer.onnx"
+
+
+def rapidocr_denetle(kok: Path, hedef: str) -> None:
+    """Paketlenmiş motorda RapidOCR modelleri ve onnxruntime var mı (Intel Mac hariç zorunlu)."""
+    if hedef == "x86_64-apple-darwin":
+        return
+    modeller = kok / "_internal" / "rapidocr_onnxruntime" / "models"
+    eksik = [m for m in RAPIDOCR_MODELLERI if not (modeller / m).is_file()]
+    if not (kok / "_internal" / "ocr_modelleri" / RAPIDOCR_LATIN).is_file():
+        eksik.append(f"ocr_modelleri/{RAPIDOCR_LATIN}")
+    if not (kok / "_internal" / "rapidocr_onnxruntime" / "config.yaml").is_file():
+        eksik.append("config.yaml")
+    if not any((kok / "_internal").rglob("onnxruntime_pybind11_state*")):
+        eksik.append("onnxruntime")
+    if not (kok / "_internal" / "onnxruntime" / "ThirdPartyNotices.txt").is_file():
+        eksik.append("onnxruntime/ThirdPartyNotices.txt")
+    if eksik:
+        raise SystemExit(
+            "RapidOCR pakette eksik: " + ", ".join(eksik)
+            + "\nÖnce: pip install --no-deps --require-hashes -r requirements-rapidocr.lock ve python tessdata_indir.py"
+        )
+
+
+def rapidocr_latin_modeli() -> list[str]:
+    """Latin tanıma modeli pakete girsin (çalışırken _MEIPASS/ocr_modelleri). RapidOCR kurulu değilse (Intel Mac) boş."""
+    import importlib.util
+
+    if importlib.util.find_spec("rapidocr_onnxruntime") is None:
+        return []
+    model = ENGINE_DIR / "ocr_modelleri" / RAPIDOCR_LATIN
+    if not model.is_file():
+        raise SystemExit(f"RapidOCR Latin tanıma modeli yok ({model}); önce `python tessdata_indir.py` çalıştırın")
+    return ["--add-data", f"{model}{os.pathsep}ocr_modelleri"]
+
+
+def eski_tanima_modelini_cikar(kok: Path) -> None:
+    """RapidOCR'ın paketle gelen tanıma modeli kullanılmaz (Latin modeli verilir); paket ~11 MB küçülür."""
+    (kok / "_internal" / "rapidocr_onnxruntime" / "models" / RAPIDOCR_ESKI_TANIMA).unlink(missing_ok=True)
+
+
+def onnxruntime_bildirimleri() -> list[str]:
+    """ONNX Runtime'ın lisansı ve üçüncü taraf bildirimi pakete girsin (MIT; NOTICE.md). Kurulu değilse (Intel Mac) boş."""
+    import importlib.util
+
+    spec = importlib.util.find_spec("onnxruntime")
+    if spec is None or not spec.submodule_search_locations:
+        return []
+    kok = Path(next(iter(spec.submodule_search_locations)))
+    args: list[str] = []
+    for ad in ("LICENSE", "ThirdPartyNotices.txt"):
+        if (kok / ad).is_file():
+            args += ["--add-data", f"{kok / ad}{os.pathsep}onnxruntime"]
+    return args
 
 
 def main() -> None:
@@ -80,6 +142,11 @@ def main() -> None:
             "--hidden-import", "bulutbelge_engine.ajan",
             "--hidden-import", "bulutbelge_engine.mcp",
             "--hidden-import", "lxml.etree",
+            # Kimlik kartı için ikinci OCR: RapidOCR ilk görselde yüklenir; modeller ve config.yaml paketin verisidir.
+            "--hidden-import", "rapidocr_onnxruntime",
+            "--collect-data", "rapidocr_onnxruntime",
+            *rapidocr_latin_modeli(),
+            *onnxruntime_bildirimleri(),
             # Yüz tespiti modeli (haarcascade xml) OpenCV paketinin veri dosyasıdır.
             "--collect-data", "cv2",
             # OCR dil dosyaları exe'nin içine gömülür (çalışırken _MEIPASS/tessdata).
@@ -94,6 +161,8 @@ def main() -> None:
         cwd=ENGINE_DIR,
     )
     paket_icerigini_denetle(work / "dist" / "bulutbelge-engine")
+    eski_tanima_modelini_cikar(work / "dist" / "bulutbelge-engine")
+    rapidocr_denetle(work / "dist" / "bulutbelge-engine", target_triple())
     ext = ".exe" if sys.platform == "win32" else ""
     BIN_DIR.mkdir(parents=True, exist_ok=True)
     dest = BIN_DIR / "engine"

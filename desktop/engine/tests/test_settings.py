@@ -392,3 +392,19 @@ def test_profile_export_import_via_file(tmp_path):
     assert e.value.code == "invalid_pack"
     with pytest.raises(EngineError):
         call("profiles.export", target=str(tmp_path / "yok-klasor" / "a.json"))
+
+
+def test_eski_kasada_iki_yazilis_varsa_ikisi_de_geri_cevrilir(data_dir):
+    """Düzeltmeden önce yazılmış kasa tablosu (TAKIP AJ.21): yeni belgede tek takma ad, eski numaralar durur."""
+    call("vault.create", password="cok-gizli-parola")
+    settings.VAULT.save_pseudonyms({"kisi_adi": {"next": 3, "values": {
+        "ayşe yılmaz": [1, "Ayşe Yılmaz"], "ayşe yilmaz": [2, "AYŞE YILMAZ"]}}})
+    call("vault.lock")
+    call("vault.unlock", password="cok-gizli-parola")
+    doc = data_dir / "a.txt"
+    doc.write_text("Ad Soyad: AYŞE YILMAZ\nAyşe Yılmaz aradı.\n", encoding="utf-8")
+    rules = {"types": {"kisi_adi": {"enabled": True, "method": "takma_ad"}}}
+    call("doc.mask", source=str(doc), target=str(data_dir / "b.txt"), rules=rules)
+    assert (data_dir / "b.txt").read_text(encoding="utf-8") == "Ad Soyad: Kişi-1\nKişi-1 aradı.\n"
+    assert call("vault.pseudonym_lookup", label="Kişi-1")["value"] == "Ayşe Yılmaz"
+    assert call("vault.pseudonym_lookup", label="Kişi-2")["value"] == "AYŞE YILMAZ"

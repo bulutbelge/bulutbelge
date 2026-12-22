@@ -20,6 +20,9 @@ import secrets
 import sqlite3
 import tempfile
 import time
+from collections.abc import Sequence
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +49,70 @@ _SCRYPT = {"n": 2**15, "r": 8, "p": 1}
 _AAD = b"bulutbelge-terms-v1"
 
 
+@dataclass(frozen=True)
+class Limited:
+    """Masaüstü uygulaması yokken MCP'nin sınırlı kipi: yalnızca günlüğün klasörü ve sunucuya verilen klasörler.
+
+    Bu kipte ayar klasöründen hiçbir ayar okunmaz (ajan.json, settings.json, istisnalar.json, kasa): izin yalnızca
+    `folders`, kural takımı yalnızca koddaki varsayılan. Karar: docs/kararlar/2026-12-22-mcp-uygulamasiz-sinirli-kip.md
+    """
+
+    data: Path
+    folders: tuple[str, ...] = ()
+    invalid: int = 0  # geçersiz sayılan klasör sayısı
+
+
+# Çağrı başına bağlamda durur: süreç ortamı değişmez, çağrılar ve iş parçacıkları birbirinin kipini görmez.
+LIMITED: ContextVar[Limited | None] = ContextVar("bulutbelge_sinirli_kip", default=None)
+LIMITED_SUFFIX = "-sinirli"
+
+
+def select_mode(raw_folders: Sequence[str]) -> None:
+    """Bu bağlamın kipi: uygulamanın ayar klasörü varsa normal, yoksa sınırlı. Yalnızca MCP araç çağrıları kullanır.
+
+    Klasörün yokluğu kesin değilse (erişim hatası, kopuk bağ) normal kip kalır ve `require_app` reddeder.
+    """
+    LIMITED.set(None)
+    raw = os.environ.get("BULUTBELGE_DATA_DIR")
+    if not raw:
+        return
+    try:
+        os.lstat(raw)
+        return
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return
+    app = Path(raw)
+    data = app.with_name(app.name + LIMITED_SUFFIX)
+    LIMITED.set(Limited(data))  # _clean_folder bu klasörü ve üstünü reddeder
+    folders: list[str] = []
+    invalid = 0
+    for f in raw_folders:
+        if not f.strip() or f.strip().startswith("${user_config"):
+            continue  # paket ayarında seçim yapılmamış
+        try:
+            c = _clean_folder(f)
+        except (EngineError, OSError, ValueError, RuntimeError):
+            invalid += 1
+            continue
+        if c in folders:
+            continue
+        if len(folders) >= MAX_AGENT_FOLDERS:
+            invalid += 1
+            continue
+        folders.append(c)
+    LIMITED.set(Limited(data, tuple(folders), invalid))
+
+
 def data_dir() -> Path:
+    limited = LIMITED.get()
+    if limited is not None:
+        try:
+            limited.data.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise EngineError("log_unwritable", f"Sınırlı kipin günlük klasörü açılamadı ({type(exc).__name__})") from None
+        return limited.data
     raw = os.environ.get("BULUTBELGE_DATA_DIR")
     if not raw:
         raise EngineError("no_data_dir", "Ayar klasörü bilinmiyor")
@@ -575,7 +641,7 @@ def _save_allow(data: dict[str, Any]) -> None:
 
 
 def allow_matcher() -> AllowMatcher | None:
-    if not os.environ.get("BULUTBELGE_DATA_DIR"):
+    if LIMITED.get() is not None or not os.environ.get("BULUTBELGE_DATA_DIR"):
         return None  # ayar klasörü yok (testler, komut satırı): istisna da yok
     data = _load_allow()
     if not data["items"]:
@@ -926,6 +992,10 @@ def _clean_folder(raw: Any) -> str:
 
 
 def load_agent() -> dict[str, Any]:
+    limited = LIMITED.get()
+    if limited is not None:
+        # Kasa yoktur ve aranmaz: oraya konan bir kasa dosyası da işlemi etkilemez.
+        return {**_agent_defaults(), "folders": list(limited.folders), "allow_without_terms": True}
     path = data_dir() / AGENT_FILE
     out = _agent_defaults()
     if path.exists():
@@ -1006,17 +1076,25 @@ def agent_profile(wanted: str | None, agent_cfg: dict[str, Any]) -> tuple[dict[s
     """Ajan çağrısının kural takımı ve (varsa) atanan takımdan gevşek olduğu yönler.
 
     Atanan takım (yoksa etkin takım) üst sınırdır; `wanted` yalnızca en az onun kadar sıkı bir takım
-    seçebilir. Bilinmeyen takım EngineError("invalid_params").
+    seçebilir. Bilinmeyen takım EngineError("invalid_params"), atanan takım silinmişse "profile_missing".
     """
+    if LIMITED.get() is not None:
+        if wanted and wanted != DEFAULT_PROFILE_ID:
+            raise EngineError("profile_not_allowed", "Sınırlı kipte yalnızca varsayılan kural takımı kullanılır; 'profile' verme")
+        return default_profile(), []
     s = load_settings()
     by_id = {p["id"]: p for p in s["profiles"]}
     ceiling_id = agent_cfg.get("profile") or s["active"]
+    if ceiling_id not in by_id:
+        # Atanan takım silinmiş: hangi takımın üst sınır olduğu bilinmiyor (şüphede reddet). Ajan düzeltemez.
+        raise EngineError(
+            "profile_missing",
+            "Ajan için atanan kural takımı bulunamadı (silinmiş olabilir). Kullanıcı BulutBelge › Ayarlar › "
+            "Ajan erişimi bölümünden yeniden seçmeli.",
+        )
     pid = wanted or ceiling_id
     if pid not in by_id:
         raise EngineError("invalid_params", f"Kural takımı bulunamadı: {pid}")
-    if ceiling_id not in by_id:
-        # Atanan takım silinmiş: hangi takımın üst sınır olduğu bilinmiyor (şüphede reddet).
-        raise EngineError("invalid_params", f"Ajan için atanan kural takımı bulunamadı: {ceiling_id}")
     if pid == ceiling_id:
         return by_id[pid], []
     return by_id[pid], looser_than(by_id[pid], by_id[ceiling_id])
@@ -1026,7 +1104,7 @@ def agent_allows(path: str | os.PathLike, folders: list[str]) -> bool:
     """Yol (sembolik bağlar çözülerek) izinli klasörlerden birinin içinde mi."""
     try:
         p = Path(path).resolve()
-    except OSError:
+    except (OSError, ValueError):  # ValueError: yolda boş (NUL) ya da kodlanamayan karakter
         return False
     for f in folders:
         try:

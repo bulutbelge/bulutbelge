@@ -15,6 +15,7 @@ import regex
 from .rules import PATTERN_TIMEOUT, Rules
 from . import extra_types as xt
 from . import ids
+from . import ulke_kurallari
 from .loose import find_mixed, find_mixed_email
 from .labels import label_before, label_kind
 from .names import find_name_candidates, find_parent_names, find_person_names, find_url_names
@@ -232,6 +233,17 @@ def detect(
                     start += text[start:end].index(value)
                     candidates.append(Finding(key, start, start + len(value), value, confidence))
 
+    # Her ülkenin IBAN'ı (mod 97 doğrulamalı), ülke seçiminden bağımsız: yabancı IBAN Türk belgesinde de olur.
+    if enabled("iban"):
+        for key, start, end, confidence, source in ulke_kurallari.find_ibans(text):
+            candidates.append(Finding(key, start, end, text[start:end], confidence, source))
+
+    # ABD ve Birleşik Krallık kuralları (TAKIP MB.17); Türk kuralları yukarıda her zaman çalışır.
+    for ulke in rules.ulkeler:
+        for key, start, end, confidence, source in ulke_kurallari.bul(text, ulke):
+            if enabled(key):
+                candidates.append(Finding(key, start, end, text[start:end], confidence, source))
+
     if any(
         enabled(k)
         for k in ("kurum_unvani", "vergi_dairesi", "ticaret_sicil", "banka_bilgisi", "ettn", "tutar", "adres")
@@ -254,7 +266,9 @@ def detect(
 
     if enabled("ozel_ifade"):
         for term in rules.terms:
-            pattern = regex.compile(r"(?<!\w)" + regex.escape(term) + r"(?!\w)", regex.IGNORECASE)
+            # Türkçe İ/ı: "İzmir" ile "IZMIR", "Işık" ile "ISIK" de eşleşsin (regex paketi İ'yi I'ya katlamaz).
+            govde = "".join("[iıİI]" if ch in "iıİI" else regex.escape(ch) for ch in term)
+            pattern = regex.compile(r"(?<!\w)" + govde + r"(?!\w)", regex.IGNORECASE)
             for m in pattern.finditer(text):
                 candidates.append(Finding("ozel_ifade", m.start(), m.end(), m.group(), HIGH, term))
 
@@ -271,6 +285,9 @@ def detect(
 
     if enabled("kurum_unvani"):
         candidates.extend(_unvan_fragments(text, candidates))
+
+    if enabled("vkn"):
+        candidates = [_telefon_vkn_etiketli(text, f) if f.type == "telefon" else f for f in candidates]
 
     read = [r for r in (_read_label(text, f) for f in uncertain) if r is not None]
     candidates.extend(f for f in read if f.confidence != LOW)
@@ -303,6 +320,28 @@ def detect(
         occupied.add(k)
     extra = [f for f in unsure if not occupied.overlaps(f)]
     return sorted(kept + extra, key=lambda f: f.start)
+
+
+# Etiket VKN ile bitiyor: "Vergi Kimlik No", "Vergi No", "Vergi Numarası", "VKN", "V.K.N.".
+# label_kind'den dar: "Vergi Dairesi: Kadıköy Tel" içinde "vergi" geçse de etiket telefondur.
+_VKN_ETIKETI = re.compile(
+    r"(?i)(?:verg[iİı]\s*(?:k[iİı]ml[iİı]k\s*)?(?:no|numaras[ıiIİ])|(?<![^\W\d_])v\.?\s*k\.?\s*n\.?)\s*$"
+)
+
+
+def _telefon_vkn_etiketli(text: str, f: Finding) -> Finding:
+    """Telefon kalıbına uyan değerin hemen önünde VKN etiketi varsa bulgu VKN'dir (MB.8).
+
+    5 ile başlayan 10 haneli VKN cep telefonu kalıbına da uyar (5xx xxx xx xx) ve öncelikte telefon
+    önde olduğu için tür yanlış yazılırdı. Değer her durumda maskelenir; kontrol hanesi tutmuyorsa
+    güven orta olur.
+    """
+    label = label_before(text, f.start)
+    if not _VKN_ETIKETI.search(label):
+        return f
+    if vkn_valid(digits_only(f.value)):
+        return replace(f, type="vkn", confidence=HIGH, source="")
+    return replace(f, type="vkn", confidence=MEDIUM, source=f"“{label}” etiketli; kontrol hanesi tutmuyor")
 
 
 def _read_label(text: str, f: Finding) -> Finding | None:

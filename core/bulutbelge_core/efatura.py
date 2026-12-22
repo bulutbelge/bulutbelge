@@ -14,17 +14,21 @@ from __future__ import annotations
 import io
 import re
 from dataclasses import dataclass
-from typing import Any, Callable
-
-import pymupdf
-from PIL import Image
+from typing import TYPE_CHECKING, Any, Callable
 
 from .detect import HIGH, LOW, MEDIUM, Finding
 from .extra_types import address_province, find_addresses, find_amounts
 from .rules import Rules
-from .signatures import SignatureRegion
 from .validators import digits_only, iban_valid, tc_kimlik_valid, vkn_valid
 from .xmltok import iter_tokens
+
+# PyMuPDF, Pillow ve imza modülü yalnızca PDF görsel işlevlerinde (aşağıda, işlev içinde) yüklenir.
+# Metin tespiti (`find_efatura_text_findings`, `detect()` buradan çağırır) bunlar olmadan çalışmalı:
+# mobil uygulamada PyMuPDF yok (docs/MOBIL-UYGULAMA-PLANI.md, bölüm 4.1).
+if TYPE_CHECKING:
+    import pymupdf
+
+    from .signatures import SignatureRegion
 
 # ---------- Ortak e-Fatura yardımcıları ----------
 
@@ -459,6 +463,8 @@ def _find_invoice_addresses(text: str) -> list[Finding]:
 
 def _image_bw_saturation(doc: pymupdf.Document, xref: int) -> tuple[float, float] | None:
     """Görselin siyah/beyaz kontrast oranını ve renk doygunluğu payını hesaplar."""
+    from PIL import Image
+
     try:
         info = doc.extract_image(xref)
         if not info or not info.get("image"):
@@ -479,6 +485,10 @@ def _image_bw_saturation(doc: pymupdf.Document, xref: int) -> tuple[float, float
 
 def find_efatura_visuals(page: pymupdf.Page, rules: Rules, page_text: str) -> list[tuple[str, SignatureRegion]]:
     """e-Fatura PDF sayfasındaki QR karekodu (`imza`) ve üstteki firma logosunu (`kurum_unvani`) bulur."""
+    import pymupdf
+
+    from .signatures import SignatureRegion
+
     if not _EFATURA_MARKER.search(page_text) and not rules.types["ettn"].enabled:
         return []
     images = page.get_image_info(hashes=True, xrefs=True)

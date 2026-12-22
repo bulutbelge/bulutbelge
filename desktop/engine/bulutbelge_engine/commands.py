@@ -25,7 +25,7 @@ from bulutbelge_core.ocr import ocr_available
 from bulutbelge_core.baglanabilirlik import analyze_documents
 from bulutbelge_core.tanima import scan_document as tanima_scan_document
 from bulutbelge_core.ozel_nitelikli import scan_document, scan_special, special_warnings
-from bulutbelge_core.paste import scan_paste
+from bulutbelge_core.paste import is_delimited_table, scan_paste, value_key
 from bulutbelge_core.report import write_report, report_path
 from bulutbelge_core.pdf import OcrUnavailable, PdfError, default_target, mask_pdf, render_page, scan_pdf
 from bulutbelge_core.udf import UDF_EXTS, mask_udf, preview_text as udf_preview, scan_udf
@@ -711,6 +711,7 @@ def _text_scan(params: dict[str, Any]) -> dict[str, Any]:
         raise EngineError("invalid_params", "'text' gerekli")
     rules = _rules(params)
     found = scan_paste(text, rules)
+    table = is_delimited_table(text)
     _keep_pseudonyms(rules)
     return {
         "findings": [
@@ -722,6 +723,9 @@ def _text_scan(params: dict[str, Any]) -> dict[str, Any]:
                 "rects": [],
                 "span": [p.finding.start, p.finding.end],
                 "preview": None,
+                # Eleme değere göredir (paste.expand_excluded ile aynı kural, arayüzde pasteSelection.ts).
+                "value_key": p.finding.value if table else value_key(p.finding.value),
+                "sources": list(p.sources),
             }
             for p in found
         ],
@@ -872,11 +876,17 @@ def agent_get(_params: dict[str, Any]) -> dict[str, Any]:
     return settings.load_agent()
 
 
-def agent_guide(_params: dict[str, Any]) -> dict[str, str]:
-    """Ajana verilecek hazır yönerge (Ayarlar › Ajan erişimi'ndeki "Yönergeyi kopyala" düğmesi için)."""
+def agent_guide(_params: dict[str, Any]) -> dict[str, Any]:
+    """Ajana verilecek hazır yönerge, MCP ayarı ve kaydedilmiş izinli klasörler için okuma yasağı (Ayarlar › Ajan
+    erişimi'ndeki kopyalama düğmeleri için)."""
     from . import kilavuz
 
-    return {"prompt": kilavuz.guide_prompt(kilavuz.command_here()), "command": kilavuz.command_here()}
+    return {
+        "prompt": kilavuz.guide_prompt(kilavuz.command_here()),
+        "command": kilavuz.command_here(),
+        "mcp": kilavuz.mcp_config(),
+        "read_deny": kilavuz.read_deny(settings.load_agent()["folders"]),
+    }
 
 
 def agent_save(params: dict[str, Any]) -> dict[str, Any]:

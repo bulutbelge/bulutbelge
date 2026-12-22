@@ -6,15 +6,16 @@ MCPB kabul edilir. Smithery de yerel sunucu için aynı dosyayı ister. Bkz. doc
 
 Paket, PyInstaller ile derlenmiş motor klasörünün (desktop/src-tauri/binaries/engine) BİREBİR kopyasıdır:
 macOS'ta uygulamayla aynı imzalı (ve uygulamayla birlikte notarize edilmiş) dosyalar girer. Sunucu türü
-"binary", giriş komutu `<motor> mcp`. Motor ayar klasörünü (izinler, kural takımları, işlem günlüğü)
-kendisi seçmez: masaüstü uygulamasının klasörünü kullanır; uygulama kurulu değilse araçlar
-`app_not_installed` hatası verir (ajan.require_app). MCPB yalnızca ajan aracına sunucuyu tanıtır.
+"binary", giriş komutu `<motor> mcp --klasor <seçilen klasörler>`. Motor ayar klasörünü (izinler, kural
+takımları, işlem günlüğü) kendisi seçmez: masaüstü uygulamasının klasörünü kullanır ve --klasor'u yok sayar.
+Uygulama kurulu değilse sınırlı kipte çalışır: paket ayarında (user_config) seçilen klasörlerde yalnızca sayılar,
+bir de yapıştırılan metni maskeleme. Bkz. docs/kararlar/2026-12-22-mcp-uygulamasiz-sinirli-kip.md
 
 Betik yalnızca standart kütüphaneyi kullanır ve motoru ÇALIŞTIRARAK doğrular:
-  1. Paketlenecek motor `mcp` ile başlatılır; initialize + tools/list yanıtından sürüm ve araç listesi alınır
+  1. Paketlenecek motor manifest'teki argümanlarla (yer tutucu çözülmemiş hâliyle) başlatılır; initialize + tools/list yanıtından sürüm ve araç listesi alınır
      (manifest elle yazılan listeyle kaymasın).
   2. Zip belirlenimli üretilir (sıralı girdiler, SOURCE_DATE_EPOCH zamanı, POSIX izinleri korunur).
-  3. Arşiv geçici klasöre açılır ve açılan kopyadaki motor yeniden `mcp` olarak denenir.
+  3. Arşiv geçici klasöre açılır ve açılan kopyadaki motor, açılan manifest'in argümanlarıyla yeniden denenir.
 
 Kullanım:
   python desktop/scripts/mcpb_paketle.py --motor desktop/src-tauri/binaries/engine \
@@ -55,12 +56,16 @@ UZUN_ACIKLAMA = (
     "bulur ve gerçekten siler; görsel örtü değil, gerçek silmedir. Bu MCP sunucusu ajana belgeyi değer göstermeden "
     "taratır (yalnızca sayılar), maskeli metni okutur ve kullanıcı isterse maskeli kopya yazar. Ajana orijinal "
     "değer dönmez. Hiçbir sunucuya bağlanmaz, ağ portu açmaz; yalnızca stdio.\n\n"
-    "**Ön koşul:** BulutBelge masaüstü uygulaması kurulu olmalı ve bir kez açılmış olmalı "
+    "**Tam kullanım için** BulutBelge masaüstü uygulaması kurulu olmalı ve bir kez açılmış olmalı "
     "(https://bulutbelge.com/indir). Sunucu, uygulamanın ayarlarını kullanır: ajanın çalışabileceği klasörleri, "
     "kural takımını ve maskeli kopya yazma iznini kullanıcı uygulamada Ayarlar › Ajan erişimi bölümünden verir; "
-    "her işlem uygulamanın hash zincirli işlem günlüğüne yazılır. Uygulama kurulu değilse araçlar "
-    "`app_not_installed` hatası döndürür."
+    "her işlem uygulamanın hash zincirli işlem günlüğüne yazılır.\n\n"
+    "**Uygulama kurulu değilse** sunucu sınırlı kipte çalışır: bu paketin ayarında seçtiğiniz klasörlerdeki "
+    "belgelerde kişisel veriyi sayar (değer göstermez) ve sohbete yapıştırılan metni maskeler. Belgenin maskeli "
+    "metnini okuma, arama ve maskeli kopya yazma çalışmaz."
 )
+KLASOR_AYARI = "klasorler"  # manifest user_config anahtarı
+MCP_ARGUMANLARI = ["mcp", "--klasor", "${user_config." + KLASOR_AYARI + "}"]
 
 
 class PaketHatasi(Exception):
@@ -71,8 +76,8 @@ def motor_yolu(klasor: Path, platform: str) -> Path:
     return klasor / (MOTOR_ADI + PLATFORMLAR[platform][1])
 
 
-def mcp_tanit(motor: Path) -> dict:
-    """Motoru `mcp` ile başlatır; initialize ve tools/list yanıtlarını döndürür."""
+def mcp_tanit(motor: Path, argumanlar: list[str] = MCP_ARGUMANLARI) -> dict:
+    """Motoru manifest'teki argümanlarla başlatır; initialize ve tools/list yanıtlarını döndürür."""
     istekler = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "mcpb-paketle", "version": "1"}}},
@@ -83,7 +88,7 @@ def mcp_tanit(motor: Path) -> dict:
     ortam = {k: v for k, v in os.environ.items() if k not in ("BULUTBELGE_GELISTIRME", "BULUTBELGE_DATA_DIR")}
     try:
         sonuc = subprocess.run(
-            [str(motor), "mcp"], input=girdi.encode("utf-8"), capture_output=True, timeout=ZAMAN_ASIMI, env=ortam
+            [str(motor), *argumanlar], input=girdi.encode("utf-8"), capture_output=True, timeout=ZAMAN_ASIMI, env=ortam
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise PaketHatasi(f"Motor 'mcp' olarak çalıştırılamadı: {exc}") from None
@@ -118,7 +123,17 @@ def manifest(surum: str, platform: str, araclar: list[dict]) -> dict:
         "server": {
             "type": "binary",
             "entry_point": giris,
-            "mcp_config": {"command": "${__dirname}/" + giris, "args": ["mcp"], "env": {}},
+            "mcp_config": {"command": "${__dirname}/" + giris, "args": MCP_ARGUMANLARI, "env": {}},
+        },
+        "user_config": {
+            KLASOR_AYARI: {
+                "type": "directory",
+                "title": "Taranabilecek klasörler (uygulama kurulu değilken)",
+                "description": "Yalnızca BulutBelge uygulaması kurulu değilken kullanılır: ajan bu klasörlerdeki belgelerde "
+                "kişisel veriyi sayar, yalnızca sayıları görür. Uygulama kuruluysa izin uygulamadan gelir, bu seçim yok sayılır.",
+                "multiple": True,
+                "required": False,
+            }
         },
         "tools": [{"name": a["name"], "description": a.get("description", "")} for a in araclar],
         "tools_generated": False,
@@ -201,7 +216,7 @@ def paketle(motor_klasoru: Path, platform: str, cikti: Path, surum: str | None =
     with tempfile.TemporaryDirectory(prefix="mcpb-dene-") as d:
         ac(hedef, Path(d))
         acilan = json.loads((Path(d) / "manifest.json").read_text(encoding="utf-8"))
-        denenen = mcp_tanit(Path(d) / acilan["server"]["entry_point"])
+        denenen = mcp_tanit(Path(d) / acilan["server"]["entry_point"], acilan["server"]["mcp_config"]["args"])
         if denenen["surum"] != surum or [a["name"] for a in denenen["araclar"]] != [a["name"] for a in mani["tools"]]:
             raise PaketHatasi("Açılan paketteki motor farklı yanıt verdi")
     return hedef

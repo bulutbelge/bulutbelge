@@ -1,5 +1,7 @@
 """Metin ucunda ayraçlı tablo. Tüm veriler sahtedir."""
 
+import pytest
+
 from bulutbelge_core.paste import clean_text, is_delimited_table, scan_paste
 from bulutbelge_core.rules import Rules
 
@@ -41,3 +43,27 @@ def test_tablo_algilama_temkinli():
 def test_duz_metin_davranisi_degismez():
     metin = "Merhaba, sahte1@example.test adresine yazın."
     assert "sahte1@example.test" not in _maskele(metin)
+
+
+def test_mask_paste_yayar_ve_dosya_okumayla_ayni_sonucu_verir(tmp_path):
+    from bulutbelge_core.paste import mask_paste
+    from bulutbelge_core.readout import read_masked
+
+    metin = "Başvuran: Ayşe Yılmaz, TC 12345678950.\nYılmaz dün aradı, ayşe yılmaz yine arayacak.\n"
+    dosya = tmp_path / "not.txt"
+    dosya.write_text(metin, encoding="utf-8")
+    rules = Rules.default()
+    temiz, bulgular = mask_paste(metin, rules)
+    assert temiz == read_masked(str(dosya), rules).text
+    assert "ılmaz" not in temiz and len(bulgular) == 4
+
+
+def test_mask_paste_ortusen_bulguda_durur(monkeypatch):
+    from bulutbelge_core import paste
+    from bulutbelge_core.detect import HIGH, Finding
+    from bulutbelge_core.pdf import PdfError
+
+    ic_ice = [paste.PasteFinding(f"p:{a}:{b}", Finding("adres", a, b, "x", HIGH), "[ADRES]") for a, b in ((0, 20), (5, 9))]
+    monkeypatch.setattr(paste, "scan_paste", lambda *_a: list(ic_ice))
+    with pytest.raises(PdfError, match="örtüşüyor"):
+        paste.mask_paste("sahte adres satırı burada", Rules.default())

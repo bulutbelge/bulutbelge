@@ -110,6 +110,10 @@ export interface PdfFinding {
   rects: [number, number, number, number][];
   /** Metin belgede (XML/TXT/CSV) ya da Office biriminde karakter aralığı: [başlangıç, bitiş) */
   span?: [number, number];
+  /** Metin Yapıştır: yazılışı farklı eş değerlerin ortak anahtarı (eleme buna göre). */
+  value_key?: string;
+  /** Metin Yapıştır: tek başına geçen soyadın geldiği tam adların anahtarları. */
+  sources?: string[];
   /** Office belgelerinde metnin bulunduğu birim (paragraf, hücre): "parça:sıra" */
   unit?: string;
 }

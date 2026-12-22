@@ -106,8 +106,9 @@ def build_html(md: str) -> str:
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
 <meta name="theme-color" content="#fbfaf7">
-<title>BulutBelge komut satırı kılavuzu</title>
-<meta name="description" content="BulutBelge'yi terminalden ve yapay zekâ ajanlarıyla kullanma kılavuzu.">
+<title>BulutBelge komut satırı ve MCP kılavuzu: yapay zekâ ajanları için</title>
+<meta name="description" content="BulutBelge'yi terminalden ve yapay zekâ ajanlarıyla (Claude Code, Cursor, Codex, Gemini CLI, Claude Desktop) kullanma kılavuzu: yerel MCP sunucusu, komutlar, izinler. Orijinal değerler ajana ulaşmaz.">
+<link rel="canonical" href="https://bulutbelge.com/ajan.html">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
 </head>

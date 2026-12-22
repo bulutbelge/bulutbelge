@@ -39,7 +39,7 @@ from lxml import etree
 
 from .gecici import gecici_klasor
 from .detect import HIGH, MEDIUM, Finding, detect
-from .jsonmetin import anahtar, SOYAD_YAYMA, buyuk_harfli, soyad_kaynaklari, sozcuk_deseni
+from .jsonmetin import anahtar, SOYAD_YAYMA, buyuk_harfli, soyad_kaynaklari, sozcuk_deseni, yayma_kaynagi
 from .image import IMAGE_EXTS
 from .loose import find_split_cells
 from .pdf import OcrUnavailable, PdfError, _normalize, count_types, kalan_turler, ocr_refusal, unique_path
@@ -358,7 +358,7 @@ def _yay(pending: list[tuple[str, int, str]], findings: list[OfficeFinding], rul
             if any(a < e and s < b for a, b in araliklar):
                 continue
             araliklar.append((s, e))
-            yeni = Finding(f0.finding.type, s, e, text[s:e], f0.finding.confidence, "yayma")
+            yeni = Finding(f0.finding.type, s, e, text[s:e], f0.finding.confidence, yayma_kaynagi(f0.finding))
             out.append(OfficeFinding(f"o:{name}:{ui}:{s}:{e}", yeni, _replacement(yeni, rules), name, ui))
     for soyad, f0 in soyad_kaynaklari(findings):
         for m in re.finditer(r"(?<!\w)" + re.escape(soyad) + r"(?!\w)", hepsi, re.IGNORECASE):

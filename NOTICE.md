@@ -19,8 +19,11 @@ BulutBelge yardımcı bir araçtır; kişisel bilgileri %100 doğrulukla bulamay
 | lxml | BSD-3-Clause | libxml2 ve libxslt (MIT) paketle gelir |
 | opencv-python-headless | Apache-2.0 | Görsellerde yüz, plaka, QR kodu, barkod, kaşe ve MRZ tespiti için kullanılır. Kaynaktan, FFmpeg'siz derlenir; aşağıdaki "OpenCV yapısı" bölümüne bakın |
 | NumPy | BSD-3-Clause (ayrıca 0BSD, MIT, Zlib, CC0-1.0 parçaları) | |
+| RapidOCR (`rapidocr-onnxruntime`) | Apache-2.0 | Kimlik kartı gibi renkli desenli görsellerde ikinci OCR. PaddleOCR modelleri Apache-2.0: metin bulma (PP-OCRv4) ve yön sınıflandırma pakette gelir; tanıma modeli Latin PP-OCRv5'tir (RapidOCR'ın model deposundan, ModelScope RapidAI/RapidOCR v3.10.0, `desktop/engine/tessdata_indir.py` SHA-256 ile indirir), paketle gelen Çince+İngilizce tanıma modeli pakete girmez. Ağ kullanmaz. Intel Mac paketinde yoktur. Karar: `docs/kararlar/2026-12-10-kart-ocr-rapidocr.md` |
+| ONNX Runtime | MIT | RapidOCR modellerini çalıştırır. Telemetrisi (Windows'ta ETW olayları) yüklenmeden önce kapatılır; kapatılamazsa RapidOCR kullanılmaz. Kendi üçüncü taraf bildirimi paketin içindedir (`onnxruntime/ThirdPartyNotices.txt`) |
+| Shapely, pyclipper | BSD-3-Clause, MIT | RapidOCR'ın metin kutusu hesapları |
 
-Ayrı yayımlanan `pymupdf4llm` ve `pymupdf-layout` paketleri kurulu bağımlılık listesinde görünür ama kodumuz bunları kullanmaz ve kurulum paketine alınmaz (`pymupdf-layout` 2.1 içerik taşımayan bir geçiş paketidir). `onnxruntime` paketlenmez.
+Ayrı yayımlanan `pymupdf4llm` ve `pymupdf-layout` paketleri kurulu bağımlılık listesinde görünür ama kodumuz bunları kullanmaz ve kurulum paketine alınmaz (`pymupdf-layout` 2.1 içerik taşımayan bir geçiş paketidir). `onnxruntime` 11 Aralık 2026'dan beri RapidOCR için paketlenir (Intel Mac hariç).
 
 ## OCR dil dosyaları
 
@@ -65,5 +68,5 @@ PyInstaller, motoru paketlemek için kullanılır (GPL-2.0, önyükleyici istisn
 
 1. `python core/tools/lisans_listesi_uret.py > THIRD-PARTY-LICENSES.md` (motor sanal ortamı, `npm ci` ve Rust araçları kurulu olmalı; çıktı Python, JavaScript ve Rust'ı kapsar).
 2. `git diff THIRD-PARTY-LICENSES.md` ile yeni ya da değişen paketlere bakılır.
-3. Paketleme betiği (`desktop/engine/build.py`) her platformda beklenmeyen paketleri (`pymupdf4llm`, `onnxruntime`) ve FFmpeg kütüphanelerini denetler, bulursa derlemeyi durdurur; PyMuPDF'nin düzen modülünü (`pymupdf/layout`) paketten çıkarır.
+3. Paketleme betiği (`desktop/engine/build.py`) her platformda beklenmeyen paketleri (`pymupdf4llm`) ve FFmpeg kütüphanelerini denetler, bulursa derlemeyi durdurur; PyMuPDF'nin düzen modülünü (`pymupdf/layout`) paketten çıkarır. Intel Mac dışında RapidOCR modelleri (Latin tanıma modeli dahil) ve ONNX Runtime pakette yoksa da durur.
 4. Yeni ya da değişen paylaşımlı lisans (GPL, LGPL, AGPL, MPL) bu bildirime işlenir.

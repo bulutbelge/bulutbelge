@@ -40,6 +40,7 @@ from .jsonmetin import (
     json_yapraklari,
     soyad_kaynaklari,
     sozcuk_deseni,
+    yayma_kaynagi,
 )
 from .names import name_hints
 from .pdf import PdfError, _normalize, count_types, unique_path
@@ -335,7 +336,7 @@ def _yay(text: str, spans: list[tuple[int, int]], findings: list[TextFinding], r
             if j >= 0 and eklenen[j][1] > s or (j + 1 < len(eklenen) and eklenen[j + 1][0] < e):
                 continue
             bisect.insort(eklenen, (s, e))
-            yeni = Finding(f0.finding.type, s, e, text[s:e], f0.finding.confidence, "yayma")
+            yeni = Finding(f0.finding.type, s, e, text[s:e], f0.finding.confidence, yayma_kaynagi(f0.finding))
             out.append(TextFinding(f"t:{s}:{e}", yeni, _text_replacement(yeni, rules, fmt, encoding)))
     for soyad, f0 in soyad_kaynaklari(findings):
         for m in re.finditer(r"(?<!\w)" + re.escape(soyad) + r"(?!\w)", text, re.IGNORECASE):
