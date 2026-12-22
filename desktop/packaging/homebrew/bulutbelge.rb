@@ -1,9 +1,9 @@
 cask "bulutbelge" do
   arch arm: "aarch64", intel: "x64"
 
-  version "0.1.5"
-  sha256 arm:   "b3c274d8f9a6b83a73c973b790b77ea842597c7d64ddf1e2ae03c5f74cee09fc",
-         intel: "6c17cfba034d4ac99969048a5f7dbc295a6c3dd5c34cf03c545b75c66c2b6475"
+  version "0.2.0"
+  sha256 arm:   "074a014d4f04b626cf5d24ac6e5c8f185df2abaad4ed17aa0c525e20e54fda95",
+         intel: "efe650a9f528fe5bc96f00d7e5d9ed1ba0d6410cf24aead0a1027f1cdd7e2adc"
 
   url "https://github.com/bulutbelge/bulutbelge/releases/download/v#{version}/BulutBelge_#{version}_#{arch}.dmg"
   name "BulutBelge"
